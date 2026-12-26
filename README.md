@@ -97,10 +97,10 @@ npm install
 ### Environment setup
 
 ```bash
-cp .env.example .env.local
+cp .env.example .env
 ```
 
-Edit `.env.local` and set your runtime configuration:
+Edit `.env` (read by both the app and the database setup step) and set your runtime configuration:
 
 ```env
 DATABASE_URL="file:./dev.db"

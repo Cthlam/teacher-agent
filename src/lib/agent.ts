@@ -268,26 +268,37 @@ Title: ${title}
 ${content}`;
 }
 
+async function postOllamaChat(body: Record<string, unknown>): Promise<Response> {
+  try {
+    return await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch (error) {
+    console.error("Ollama connection error:", error);
+    throw new Error(
+      "Couldn't reach the local AI. Make sure Ollama is running, or switch to Premium mode."
+    );
+  }
+}
+
 async function generateQuizWithOllama(
   title: string,
   content: string,
   numQuestions: number,
   difficulty: string
 ): Promise<string> {
-  const response = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: OLLAMA_QUIZ_MODEL,
-      stream: false,
-      format: "json",
-      messages: [
-        {
-          role: "user",
-          content: buildOllamaQuizPrompt(title, content, numQuestions, difficulty),
-        },
-      ],
-    }),
+  const response = await postOllamaChat({
+    model: OLLAMA_QUIZ_MODEL,
+    stream: false,
+    format: "json",
+    messages: [
+      {
+        role: "user",
+        content: buildOllamaQuizPrompt(title, content, numQuestions, difficulty),
+      },
+    ],
   });
 
   if (!response.ok) {
@@ -678,22 +689,18 @@ async function runLocalAgentLoop(
   while (continueLoop && iterations < MAX_ITERATIONS) {
     iterations++;
 
-    const response = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: OLLAMA_AGENT_MODEL,
-        stream: false,
-        messages: currentMessages,
-        tools: AGENT_TOOLS.map((tool) => ({
-          type: "function",
-          function: {
-            name: tool.name,
-            description: tool.description,
-            parameters: tool.inputSchema,
-          },
-        })),
-      }),
+    const response = await postOllamaChat({
+      model: OLLAMA_AGENT_MODEL,
+      stream: false,
+      messages: currentMessages,
+      tools: AGENT_TOOLS.map((tool) => ({
+        type: "function",
+        function: {
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.inputSchema,
+        },
+      })),
     });
 
     if (!response.ok) {
@@ -763,13 +770,18 @@ export async function runAgent(
   const ctx = await buildClassroomContext(classroomId, activeNodeId);
   const contextStr = formatContextForPrompt(ctx);
 
-  const history = await prisma.chatMessage.findMany({
-    where: { classroomId },
-    orderBy: { createdAt: "asc" },
-    take: 20,
-  });
+  // Fetch the 20 most recent messages, then restore chronological order
+  const history = (
+    await prisma.chatMessage.findMany({
+      where: { classroomId },
+      orderBy: { createdAt: "desc" },
+      take: 20,
+    })
+  ).reverse();
+  // The Claude API expects the conversation to open with a user message
+  while (history[0]?.role === "assistant") history.shift();
 
-  await prisma.chatMessage.create({
+  const savedUserMessage = await prisma.chatMessage.create({
     data: { classroomId, role: "user", content: userMessage },
   });
 
@@ -784,10 +796,17 @@ export async function runAgent(
   const systemWithContext = `${SYSTEM_PROMPT}\n\n---\n\n## Current Knowledge Graph Context\n${contextStr}`;
   const state: ToolExecutionState = { mode, classroomId };
 
-  const result =
-    mode === "premium"
-      ? await runPremiumAgentLoop(systemWithContext, messages, state)
-      : await runLocalAgentLoop(systemWithContext, messages, state);
+  let result: AgentResponse;
+  try {
+    result =
+      mode === "premium"
+        ? await runPremiumAgentLoop(systemWithContext, messages, state)
+        : await runLocalAgentLoop(systemWithContext, messages, state);
+  } catch (error) {
+    // Don't keep an unanswered message; the student will likely resend it
+    await prisma.chatMessage.deleteMany({ where: { id: savedUserMessage.id } });
+    throw error;
+  }
 
   if (result.message) {
     await prisma.chatMessage.create({

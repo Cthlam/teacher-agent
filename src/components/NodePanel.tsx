@@ -47,6 +47,13 @@ export default function NodePanel({
 
   const color = NODE_COLORS[node.nodeType as NodeType] ?? NODE_COLORS.concept;
 
+  const handleStartEdit = () => {
+    // Start from the latest content; the AI may have updated the node
+    setEditTitle(node.title);
+    setEditContent(node.content);
+    setIsEditing(true);
+  };
+
   const handleSave = async () => {
     setIsSaving(true);
     try {
@@ -115,7 +122,7 @@ export default function NodePanel({
           ) : (
             <>
               <button
-                onClick={() => setIsEditing(true)}
+                onClick={handleStartEdit}
                 className="p-1.5 rounded hover:bg-bg-tertiary text-text-secondary hover:text-text-primary transition-colors"
                 title="Edit node"
               >

@@ -17,6 +17,8 @@ import {
   Loader2,
   ChevronDown,
   ChevronUp,
+  AlertCircle,
+  X,
 } from "lucide-react";
 import clsx from "clsx";
 import NodePanel from "@/components/NodePanel";
@@ -87,6 +89,7 @@ export default function ClassroomPage({
   const [newNodeIds, setNewNodeIds] = useState<Set<string>>(new Set());
   const [chatCollapsed, setChatCollapsed] = useState(false);
   const [nodePanelVisible, setNodePanelVisible] = useState(false);
+  const [agentError, setAgentError] = useState<string | null>(null);
   const [pageLoading, setPageLoading] = useState(true);
   const [agentMode, setAgentMode] = useState<AgentMode>("local");
 
@@ -175,32 +178,61 @@ export default function ClassroomPage({
     }));
   };
 
+  const requestAgent = async (
+    message: string,
+    activeNodeId: string | null
+  ): Promise<AgentResponse> => {
+    const res = await fetch("/api/agent", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        classroomId: id,
+        message,
+        activeNodeId,
+        mode: agentMode,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.graphUpdates) {
+      throw new Error(data?.error || "The AI tutor couldn't respond.");
+    }
+    return data;
+  };
+
+  const handleAgentError = async (err: unknown) => {
+    console.error(err);
+    setAgentError(
+      err instanceof Error ? err.message : "The AI tutor couldn't respond."
+    );
+    // The agent may have changed the graph before failing
+    await fetchClassroom().catch(console.error);
+  };
+
   const handleGenerateQuiz = async (nodeId: string) => {
+    if (isAgentLoading) return;
     setIsAgentLoading(true);
+    setAgentError(null);
     try {
-      const res = await fetch("/api/agent", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          classroomId: id,
-          message: `Generate a quiz for the node with ID: ${nodeId}. Use the generate_quiz tool.`,
-          activeNodeId: nodeId,
-          mode: agentMode,
-        }),
-      });
-      const data: AgentResponse = await res.json();
+      const data = await requestAgent(
+        `Generate a quiz for the node with ID: ${nodeId}. Use the generate_quiz tool.`,
+        nodeId
+      );
 
       if (data.graphUpdates.generatedQuiz) {
         setActiveQuiz(data.graphUpdates.generatedQuiz);
+      } else {
+        setAgentError("The AI tutor couldn't create a quiz. Please try again.");
       }
 
       await fetchClassroom();
+    } catch (err) {
+      await handleAgentError(err);
     } finally {
       setIsAgentLoading(false);
     }
   };
 
-  const handleSendMessage = async (message: string) => {
+  const handleSendMessage = async (message: string): Promise<boolean> => {
     // Optimistically add user message
     const optimisticMsg: ChatMessage = {
       id: `temp-${Date.now()}`,
@@ -212,20 +244,10 @@ export default function ClassroomPage({
     setChatMessages((prev) => [...prev, optimisticMsg]);
     setIsAgentLoading(true);
     setLastResponse(null);
+    setAgentError(null);
 
     try {
-      const res = await fetch("/api/agent", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          classroomId: id,
-          message,
-          activeNodeId: selectedNodeId,
-          mode: agentMode,
-        }),
-      });
-
-      const data: AgentResponse = await res.json();
+      const data = await requestAgent(message, selectedNodeId);
       setLastResponse(data);
 
       // Update graph with new nodes/edges
@@ -260,9 +282,11 @@ export default function ClassroomPage({
       if (data.graphUpdates.generatedQuiz) {
         setActiveQuiz(data.graphUpdates.generatedQuiz);
       }
+      return true;
     } catch (err) {
-      console.error(err);
       setChatMessages((prev) => prev.filter((m) => m.id !== optimisticMsg.id));
+      await handleAgentError(err);
+      return false;
     } finally {
       setIsAgentLoading(false);
     }
@@ -404,6 +428,26 @@ export default function ClassroomPage({
             />
           </div>
 
+          {/* Agent error */}
+          {agentError && (
+            <div
+              role="alert"
+              className="shrink-0 flex items-start gap-2 px-3 py-2 border-t border-accent-red/30 bg-accent-red/10 text-accent-red text-xs"
+            >
+              <AlertCircle size={14} className="shrink-0 mt-px" />
+              <span className="flex-1 min-w-0 break-words max-h-20 overflow-y-auto">
+                {agentError}
+              </span>
+              <button
+                onClick={() => setAgentError(null)}
+                className="shrink-0 hover:text-text-primary transition-colors"
+                title="Dismiss"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
+
           {/* Chat panel (collapsible) */}
           <div
             className="shrink-0 border-t border-border flex flex-col transition-all duration-300 overflow-hidden"
@@ -454,6 +498,7 @@ export default function ClassroomPage({
         {rightPanelOpen && selectedNode && (
           <div className="w-72 shrink-0 overflow-hidden flex flex-col">
             <NodePanel
+              key={selectedNode.id}
               node={selectedNode}
               onClose={handleCloseNodePanel}
               onUpdate={handleNodeUpdate}

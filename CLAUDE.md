@@ -24,7 +24,7 @@ npm run db:studio    # open Prisma Studio
 No test runner or linter is configured.
 
 ## Env setup
-Copy `.env.example` → `.env.local` and set:
+Copy `.env.example` → `.env` (not `.env.local`, which the Prisma CLI does not read) and set:
 ```
 ANTHROPIC_API_KEY=sk-ant-...
 DATABASE_URL="file:./dev.db"
