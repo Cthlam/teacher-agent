@@ -77,12 +77,14 @@ Each quiz:
 ### Chat Panel
 A collapsible chat panel sits at the bottom of the screen with quick-prompt shortcuts (e.g. "Explain with examples", "Go deeper", "Quiz me"). The chat context carries the full message history so the agent always knows where the conversation left off.
 
+As a chat grows, older messages are condensed into a **Story so far** at the top of the chat. It links to your notes: click one to open it and center the map on it. The tutor reads the same summary.
+
 ---
 
 ## Getting Started
 
 ### Prerequisites
-- Node.js 18+
+- Node.js 20.9+ (22.22+ to run the tests)
 - [Ollama](https://ollama.com/) running locally (default mode)
 - Optional: an [Anthropic API key](https://console.anthropic.com/) for Premium mode
 
@@ -172,6 +174,8 @@ src/
 │   └── QuizModal.tsx                # Full-screen quiz overlay
 ├── lib/
 │   ├── agent.ts                     # Agent runtime (Ollama local default + Claude premium)
+│   ├── ai.ts                        # Connections to Ollama and Claude
+│   ├── summary.ts                   # Condenses older chat into "Story so far"
 │   ├── context-builder.ts           # Builds focused node context for each prompt
 │   ├── auth.ts                      # Sessions and the withUser route guard
 │   └── db.ts                        # Prisma client singleton
@@ -194,7 +198,7 @@ prisma/
 | [@anthropic-ai/sdk](https://github.com/anthropics/anthropic-sdk-typescript) | ^0.39 | Claude API client |
 | [@prisma/client](https://www.prisma.io/) | ^6 | Type-safe SQLite ORM |
 | [react-force-graph](https://github.com/vasturiano/react-force-graph) | ^1.47 | 2D/3D force-directed graph renderer |
-| [three](https://threejs.org/) | ^0.171 | WebGL engine (required by react-force-graph 3D) |
+| [three](https://threejs.org/) | ^0.188 | WebGL engine (required by react-force-graph 3D) |
 | [react-markdown](https://github.com/remarkjs/react-markdown) | ^9 | Markdown rendering |
 | [remark-gfm](https://github.com/remarkjs/remark-gfm) | ^4 | GitHub Flavored Markdown (tables, strikethrough) |
 | [rehype-highlight](https://github.com/rehypejs/rehype-highlight) | ^7 | Syntax highlighting in code blocks |

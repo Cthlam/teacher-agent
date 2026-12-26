@@ -5,6 +5,7 @@ import { POST as login } from "@/app/api/auth/login/route";
 import { POST as logout } from "@/app/api/auth/logout/route";
 import { POST as setup } from "@/app/api/auth/setup/route";
 import * as classroom from "@/app/api/classrooms/[id]/route";
+import { POST as summarize } from "@/app/api/classrooms/[id]/summary/route";
 import * as classrooms from "@/app/api/classrooms/route";
 import * as edges from "@/app/api/edges/route";
 import * as nodes from "@/app/api/nodes/[id]/route";
@@ -104,6 +105,7 @@ describe("access", () => {
     routes = {
       "read classroom": () => classroom.GET(request(), at(room.id)),
       "delete classroom": () => classroom.DELETE(request(), at(room.id)),
+      "summarize chat": () => summarize(request(), at(room.id)),
       "read note": () => nodes.GET(request(), at(node.id)),
       "edit note": () => nodes.PUT(request({ content: "hacked" }), at(node.id)),
       "delete note": () => nodes.DELETE(request(), at(node.id)),

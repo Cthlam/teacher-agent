@@ -26,18 +26,22 @@ model Session {
 }
 
 model Classroom {
-  id          String        @id @default(cuid())
-  title       String
-  subject     String
-  description String?
-  ownerId     String?
-  owner       User?         @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
-  nodes       Node[]
-  edges       Edge[]
-  messages    ChatMessage[]
-  quizzes     Quiz[]
+  id                 String        @id @default(cuid())
+  title              String
+  subject            String
+  description        String?
+  // "Story so far": markdown that links to notes as [Title](note:<id>)
+  summary            String?
+  // How many of the oldest messages the summary covers
+  summarizedMessages Int           @default(0)
+  ownerId            String?
+  owner              User?         @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+  nodes              Node[]
+  edges              Edge[]
+  messages           ChatMessage[]
+  quizzes            Quiz[]
 }
 
 model Node {

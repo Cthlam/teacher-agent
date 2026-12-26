@@ -102,6 +102,7 @@ export default function ClassroomPage({
   const [agentError, setAgentError] = useState<AgentErrorInfo | null>(null);
   const [pageLoading, setPageLoading] = useState(true);
   const [agentMode, setAgentMode] = useState<AgentMode>("local");
+  const [mapFocus, setMapFocus] = useState<{ nodeId: string } | null>(null);
   const nodePanelRef = useRef<NodePanelHandle>(null);
 
   // Load classroom data
@@ -146,14 +147,26 @@ export default function ClassroomPage({
     }
   };
 
-  const handleNodeClick = useCallback(
-    async (node: GraphNode) => {
-      if (node.id === selectedNodeId || !(await canLeaveNode())) return;
-      setSelectedNodeId(node.id);
+  const selectNode = useCallback(
+    async (nodeId: string) => {
+      if (nodeId === selectedNodeId) return true;
+      if (!(await canLeaveNode())) return false;
+      setSelectedNodeId(nodeId);
       setNodePanelVisible(true);
+      return true;
     },
     [selectedNodeId]
   );
+
+  const handleNodeClick = useCallback(
+    (node: GraphNode) => void selectNode(node.id),
+    [selectNode]
+  );
+
+  /** Opens a note from the story and shows where it sits on the map */
+  const handleOpenNode = async (nodeId: string) => {
+    if (await selectNode(nodeId)) setMapFocus({ nodeId });
+  };
 
   const handleCloseNodePanel = useCallback(async () => {
     if (!(await canLeaveNode())) return;
@@ -264,6 +277,23 @@ export default function ClassroomPage({
     return data;
   };
 
+  /** Runs after a reply, so a slow or failed summary never holds up the chat */
+  const updateSummary = async () => {
+    try {
+      const res = await fetch(`/api/classrooms/${id}/summary`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: agentMode }),
+      });
+      if (!res.ok) throw new Error(`Summary failed: ${res.status}`);
+      const { summary } = await res.json();
+      setClassroom((prev) => (prev ? { ...prev, summary } : prev));
+    } catch (err) {
+      // Nothing is lost: the next reply triggers another try
+      console.warn(err);
+    }
+  };
+
   const handleAgentError = (err: unknown) => {
     console.error(err);
     setAgentError(
@@ -297,6 +327,7 @@ export default function ClassroomPage({
       }
 
       await refreshClassroom();
+      void updateSummary();
     } catch (err) {
       handleAgentError(err);
     } finally {
@@ -355,6 +386,7 @@ export default function ClassroomPage({
       if (data.graphUpdates.generatedQuiz) {
         setActiveQuiz(data.graphUpdates.generatedQuiz);
       }
+      void updateSummary();
       return true;
     } catch (err) {
       setChatMessages((prev) => prev.filter((m) => m.id !== optimisticMsg.id));
@@ -499,6 +531,7 @@ export default function ClassroomPage({
               onNodeClick={handleNodeClick}
               viewMode={viewMode}
               newNodeIds={newNodeIds}
+              focus={mapFocus}
             />
           </div>
 
@@ -562,6 +595,9 @@ export default function ClassroomPage({
             {!chatCollapsed && (
               <div className="flex-1 min-h-0 overflow-hidden">
                 <ChatPanel
+                  summary={classroom.summary}
+                  nodes={classroom.nodes}
+                  onOpenNode={handleOpenNode}
                   messages={chatMessages}
                   isLoading={isAgentLoading}
                   activeNodeTitle={selectedNode?.title}
