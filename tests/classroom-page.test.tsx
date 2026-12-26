@@ -1,0 +1,161 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { Suspense } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { GraphData, GraphNode } from "@/types";
+
+const push = vi.hoisted(() => vi.fn());
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
+// Stand-in for the map: one button per note
+vi.mock("next/dynamic", () => ({
+  default: () =>
+    function Map(props: { graphData: GraphData; onNodeClick: (n: GraphNode) => void }) {
+      return props.graphData.nodes.map((n) => (
+        <button key={n.id} onClick={() => props.onNodeClick(n)}>{`map:${n.id}`}</button>
+      ));
+    },
+}));
+
+import ClassroomPage from "@/app/classroom/[id]/page";
+
+const note = (id: string) => ({
+  id,
+  title: `Title ${id}`,
+  content: `Text ${id}`,
+  nodeType: "concept",
+  updatedAt: "v1",
+});
+const put = vi.fn<(url: string, body: Record<string, string>) => Response | Promise<Response>>();
+const agent = vi.fn<() => Response>();
+
+beforeEach(async () => {
+  Element.prototype.scrollIntoView = vi.fn();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  push.mockReset();
+  agent.mockReset();
+  put.mockReset();
+  put.mockImplementation((url, body) =>
+    Response.json({ id: url.split("/").pop(), ...body, updatedAt: "v2" })
+  );
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (init?.method === "PUT") return put(url, JSON.parse(init.body as string));
+    if (url === "/api/agent") return agent();
+    return Response.json({
+      id: "c",
+      title: "C",
+      subject: "S",
+      nodes: [note("a"), note("b")],
+      edges: [],
+      messages: [],
+    });
+  });
+  const params = Promise.resolve({ id: "c" });
+  await act(async () => {
+    render(
+      <Suspense>
+        <ClassroomPage params={params} />
+      </Suspense>
+    );
+  });
+  await screen.findByText("map:a");
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const click = (el: HTMLElement) => act(async () => void fireEvent.click(el));
+const open = (id: string) => click(screen.getByText(`map:${id}`));
+const editor = () => screen.getByPlaceholderText<HTMLTextAreaElement>("Write markdown content...");
+const type = (value: string) => fireEvent.change(editor(), { target: { value } });
+async function edit(id: string, value?: string) {
+  await open(id);
+  await click(screen.getByTitle("Edit node"));
+  if (value) type(value);
+}
+
+it("opens each note with its own text", async () => {
+  await open("a");
+  await edit("b");
+  expect(editor().value).toBe("Text b");
+});
+
+it("saves the edited note before switching", async () => {
+  await edit("a", "My edit");
+  await open("b");
+  expect(put).toHaveBeenCalledOnce();
+  expect(put.mock.calls[0]).toEqual([
+    "/api/nodes/a",
+    { title: "Title a", content: "My edit", baseUpdatedAt: "v1" },
+  ]);
+  expect(screen.getByText("Title b")).toBeTruthy();
+});
+
+it("doesn't save when nothing changed, or after Cancel", async () => {
+  await edit("a");
+  await open("b");
+  await edit("a", "Never mind");
+  await click(screen.getByTitle("Cancel"));
+  await open("b");
+  expect(put).not.toHaveBeenCalled();
+});
+
+it.each(["switch", "save", "back"])("stays put with the text if saving fails on %s", async (how) => {
+  put.mockImplementation(() => new Response("{}", { status: 500 }));
+  await edit("a", "Precious");
+  if (how === "switch") await open("b");
+  if (how === "save") await click(screen.getByTitle("Save"));
+  if (how === "back") await click(screen.getByTitle("Back to classrooms"));
+  expect(editor().value).toBe("Precious");
+  expect(screen.getByRole("alert").textContent).toContain("couldn't be saved");
+  expect(push).not.toHaveBeenCalled();
+});
+
+it("saves before going back to the classroom list", async () => {
+  await edit("a", "One");
+  await click(screen.getByTitle("Back to classrooms"));
+  expect(put).toHaveBeenCalledOnce();
+  expect(push).toHaveBeenCalledWith("/");
+});
+
+const conflictWithTutor = () =>
+  put.mockImplementationOnce(() =>
+    Response.json(
+      { current: { ...note("a"), content: "Tutor text", updatedAt: "v9" } },
+      { status: 409 }
+    )
+  );
+
+it("lets the student keep their version after the tutor changed the note", async () => {
+  conflictWithTutor();
+  await edit("a", "Mine");
+  await open("b");
+  expect(screen.getByText("Tutor text")).toBeTruthy();
+  expect(editor().value).toBe("Mine");
+  await click(screen.getByText("Keep mine"));
+  expect(put.mock.calls[1][1]).toMatchObject({ content: "Mine", baseUpdatedAt: "v9" });
+  expect(screen.getByText("Mine")).toBeTruthy();
+});
+
+it("lets the student take the tutor's version", async () => {
+  conflictWithTutor();
+  await edit("a", "Mine");
+  await click(screen.getByTitle("Save"));
+  await click(screen.getByText("Use the other"));
+  expect(put).toHaveBeenCalledOnce();
+  expect(screen.getByText("Tutor text")).toBeTruthy();
+  expect(screen.queryByText("Mine")).toBeNull();
+});
+
+it("shows AI errors with details and gives the message back", async () => {
+  agent.mockReturnValue(
+    Response.json({ error: "AI is offline", details: "raw info" }, { status: 500 })
+  );
+  const input = screen.getByPlaceholderText<HTMLTextAreaElement>("Ask your tutor anything...");
+  fireEvent.change(input, { target: { value: "My question" } });
+  await act(async () => void fireEvent.keyDown(input, { key: "Enter" }));
+  await waitFor(() => expect(input.value).toBe("My question"));
+  expect(screen.getByRole("alert").textContent).toContain("AI is offline");
+  expect(screen.getByText("raw info")).toBeTruthy();
+});

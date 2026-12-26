@@ -17,7 +17,8 @@ interface ChatPanelProps {
   isLoading: boolean;
   activeNodeTitle?: string | null;
   lastResponse?: AgentResponse | null;
-  onSend: (message: string) => void;
+  /** Resolves to false if the message could not be answered */
+  onSend: (message: string) => Promise<boolean>;
   onQuickAction: (action: string) => void;
 }
 
@@ -46,11 +47,13 @@ export default function ChatPanel({
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isLoading]);
 
-  const handleSend = () => {
+  const handleSend = async () => {
     const text = input.trim();
     if (!text || isLoading) return;
     setInput("");
-    onSend(text);
+    const ok = await onSend(text);
+    // Give the text back so the student can retry without retyping
+    if (!ok) setInput((current) => current || text);
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
