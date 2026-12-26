@@ -1,14 +1,16 @@
 import { NextResponse } from "next/server";
+import { withUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 
-export async function GET(
+export const GET = withUser(async (
+  user,
   _request: Request,
   { params }: { params: Promise<{ id: string }> }
-) {
+) => {
   try {
     const { id } = await params;
-    const node = await prisma.node.findUnique({
-      where: { id },
+    const node = await prisma.node.findFirst({
+      where: { id, classroom: { ownerId: user.id } },
       include: {
         sourceEdges: true,
         targetEdges: true,
@@ -24,12 +26,13 @@ export async function GET(
     console.error("GET /api/nodes/[id] error:", error);
     return NextResponse.json({ error: "Failed to fetch node" }, { status: 500 });
   }
-}
+});
 
-export async function PUT(
+export const PUT = withUser(async (
+  user,
   request: Request,
   { params }: { params: Promise<{ id: string }> }
-) {
+) => {
   try {
     const { id } = await params;
     const { title, content, posX, posY, posZ, baseUpdatedAt } =
@@ -47,11 +50,14 @@ export async function PUT(
     const { count } = await prisma.node.updateMany({
       where: {
         id,
+        classroom: { ownerId: user.id },
         ...(baseUpdatedAt && { updatedAt: new Date(baseUpdatedAt) }),
       },
       data: updateData,
     });
-    const node = await prisma.node.findUnique({ where: { id } });
+    const node = await prisma.node.findFirst({
+      where: { id, classroom: { ownerId: user.id } },
+    });
 
     if (!node) {
       return NextResponse.json({ error: "Node not found" }, { status: 404 });
@@ -67,18 +73,24 @@ export async function PUT(
     console.error("PUT /api/nodes/[id] error:", error);
     return NextResponse.json({ error: "Failed to update node" }, { status: 500 });
   }
-}
+});
 
-export async function DELETE(
+export const DELETE = withUser(async (
+  user,
   _request: Request,
   { params }: { params: Promise<{ id: string }> }
-) {
+) => {
   try {
     const { id } = await params;
-    await prisma.node.delete({ where: { id } });
+    const { count } = await prisma.node.deleteMany({
+      where: { id, classroom: { ownerId: user.id } },
+    });
+    if (count === 0) {
+      return NextResponse.json({ error: "Node not found" }, { status: 404 });
+    }
     return NextResponse.json({ success: true });
   } catch (error) {
     console.error("DELETE /api/nodes/[id] error:", error);
     return NextResponse.json({ error: "Failed to delete node" }, { status: 500 });
   }
-}
+});

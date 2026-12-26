@@ -3,13 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "next dev -H localhost",
     "build": "next build",
-    "start": "next start",
+    "start": "next start -H localhost",
     "test": "vitest run",
-    "db:push": "prisma db push",
+    "db:push": "node scripts/backup-db.mjs && prisma db push",
     "db:generate": "prisma generate",
-    "db:studio": "prisma studio"
+    "db:studio": "prisma studio",
+    "reset-password": "node scripts/reset-password.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.39.0",

@@ -146,12 +146,8 @@ const AGENT_TOOLS: AgentTool[] = [
           type: "string",
           description: "Search query",
         },
-        classroom_id: {
-          type: "string",
-          description: "Classroom ID to search within",
-        },
       },
-      required: ["query", "classroom_id"],
+      required: ["query"],
     },
   },
   {
@@ -191,7 +187,6 @@ interface ToolInput {
   target_id?: string;
   label?: string;
   query?: string;
-  classroom_id?: string;
   num_questions?: number;
   difficulty?: string;
 }
@@ -354,6 +349,10 @@ async function executeToolCall(
   generatedQuiz?: Quiz;
 }> {
   const { classroomId, mode } = state;
+  // The AI picks the IDs, so never let one reach outside this classroom
+  const findNode = (id?: string) =>
+    prisma.node.findFirst({ where: { id: id ?? "", classroomId } });
+
   switch (toolName) {
     case "create_node": {
       const { title, content, node_type, parent_node_id, edge_label } =
@@ -384,8 +383,8 @@ async function executeToolCall(
 
       let createdEdge: KnowledgeEdge | undefined;
       if (parent_node_id) {
-        const parentExists = await prisma.node.findUnique({
-          where: { id: parent_node_id },
+        const parentExists = await prisma.node.findFirst({
+          where: { id: parent_node_id, classroomId },
         });
         if (parentExists) {
           const edge = await prisma.edge.create({
@@ -413,8 +412,10 @@ async function executeToolCall(
       if (title) updateData.title = title;
       if (content) updateData.content = content;
 
+      const existing = await findNode(node_id);
+      if (!existing) return { result: `Node ${node_id} not found` };
       const node = await prisma.node.update({
-        where: { id: node_id! },
+        where: { id: existing.id },
         data: updateData,
       });
 
@@ -426,6 +427,9 @@ async function executeToolCall(
 
     case "create_edge": {
       const { source_id, target_id, label } = toolInput;
+      if (!(await findNode(source_id)) || !(await findNode(target_id))) {
+        return { result: "Both nodes must exist in this classroom" };
+      }
 
       const existing = await prisma.edge.findFirst({
         where: {
@@ -456,7 +460,7 @@ async function executeToolCall(
 
     case "get_node_content": {
       const { node_id } = toolInput;
-      const node = await prisma.node.findUnique({ where: { id: node_id! } });
+      const node = await findNode(node_id);
       if (!node) return { result: `Node ${node_id} not found` };
 
       return {
@@ -465,10 +469,10 @@ async function executeToolCall(
     }
 
     case "search_nodes": {
-      const { query, classroom_id } = toolInput;
+      const { query } = toolInput;
       const nodes = await prisma.node.findMany({
         where: {
-          classroomId: classroom_id || classroomId,
+          classroomId,
           OR: [{ title: { contains: query! } }, { content: { contains: query! } }],
         },
         take: 10,
@@ -486,7 +490,7 @@ async function executeToolCall(
 
     case "generate_quiz": {
       const { node_id, num_questions = 5, difficulty = "medium" } = toolInput;
-      const node = await prisma.node.findUnique({ where: { id: node_id! } });
+      const node = await findNode(node_id);
       if (!node) return { result: `Node ${node_id} not found` };
 
       const rawText = await generateQuiz(

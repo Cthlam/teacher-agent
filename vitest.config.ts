@@ -6,6 +6,8 @@ export default defineConfig({
   esbuild: { jsx: "automatic" },
   test: {
     include: ["tests/**/*.test.{ts,tsx}"],
+    // The server tests share one database
+    fileParallelism: false,
     globalSetup: "./tests/global-setup.ts",
   },
 });
