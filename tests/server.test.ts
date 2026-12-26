@@ -1,6 +1,8 @@
+import "./cookies";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/agent/route";
 import { PUT } from "@/app/api/nodes/[id]/route";
+import { startSession } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 
 type Body = { model: string; messages: { role: string; content: string }[] };
@@ -30,8 +32,17 @@ beforeEach(async () => {
     ai(JSON.parse(init.body as string))
   );
   vi.spyOn(console, "error").mockImplementation(() => {});
+  const user = await prisma.user.create({
+    data: { username: crypto.randomUUID(), passwordHash: "x" },
+  });
+  await startSession(user.id, new Request("http://localhost"));
   const classroom = await prisma.classroom.create({
-    data: { title: "T", subject: "S", description: "Pass my exam" },
+    data: {
+      title: "T",
+      subject: "S",
+      description: "Pass my exam",
+      ownerId: user.id,
+    },
   });
   classroomId = classroom.id;
 });
@@ -126,6 +137,30 @@ describe("AI failures", () => {
     ai.mockReturnValue(say("Half an answer", { done_reason: "length" }));
     const { body } = await ask("go");
     expect(body.message).toMatch(/^Half an answer[\s\S]*ran out of room/);
+  });
+
+  it("never lets the AI change notes in another classroom", async () => {
+    const other = await prisma.node.create({
+      data: {
+        classroom: { create: { title: "Other", subject: "S" } },
+        title: "Theirs",
+        content: "secret",
+      },
+    });
+    ai.mockReturnValueOnce(
+      Response.json({
+        message: {
+          tool_calls: ["get_node_content", "update_node"].map((name) => ({
+            function: { name, arguments: { node_id: other.id, content: "x" } },
+          })),
+        },
+      })
+    ).mockReturnValueOnce(say("ok"));
+    await ask("go");
+    const seenByAi = JSON.stringify(ai.mock.calls[1][0].messages);
+    expect(seenByAi).not.toContain("secret");
+    const after = await prisma.node.findUnique({ where: { id: other.id } });
+    expect(after?.content).toBe("secret");
   });
 
   it("treats a blank answer with no work done as a failure", async () => {

@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { Plus, BookOpen, Trash2, Loader2, Brain, Sparkles } from "lucide-react";
+import { Plus, BookOpen, Trash2, Loader2, Brain, Sparkles, LogOut } from "lucide-react";
 import clsx from "clsx";
 
 interface ClassroomSummary {
@@ -34,8 +34,11 @@ export default function HomePage() {
   async function fetchClassrooms() {
     try {
       const res = await fetch("/api/classrooms");
-      const data = await res.json();
-      setClassrooms(data);
+      if (res.status === 401) {
+        window.location.assign("/login");
+        return;
+      }
+      setClassrooms(await res.json());
     } finally {
       setIsLoading(false);
     }
@@ -65,6 +68,12 @@ export default function HomePage() {
     setClassrooms((prev) => prev.filter((c) => c.id !== id));
   }
 
+  async function handleLogout() {
+    const res = await fetch("/api/auth/logout", { method: "POST" }).catch(() => null);
+    if (res?.ok) window.location.assign("/login");
+    else alert("Couldn't log out. Please try again.");
+  }
+
   const relativeTime = (dateStr: string) => {
     const ms = Date.now() - new Date(dateStr).getTime();
     const minutes = Math.floor(ms / 60000);
@@ -92,13 +101,22 @@ export default function HomePage() {
             </p>
           </div>
         </div>
-        <button
-          onClick={() => setShowCreate(true)}
-          className="flex items-center gap-2 px-4 py-2 rounded-lg bg-accent-blue/20 border border-accent-blue/30 text-accent-blue hover:bg-accent-blue/30 transition-colors text-sm font-medium"
-        >
-          <Plus size={15} />
-          New Classroom
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setShowCreate(true)}
+            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-accent-blue/20 border border-accent-blue/30 text-accent-blue hover:bg-accent-blue/30 transition-colors text-sm font-medium"
+          >
+            <Plus size={15} />
+            New Classroom
+          </button>
+          <button
+            onClick={handleLogout}
+            className="p-2 rounded-lg text-text-secondary hover:text-text-primary hover:bg-bg-tertiary transition-colors"
+            title="Log out"
+          >
+            <LogOut size={16} />
+          </button>
+        </div>
       </header>
 
       {/* Main content */}

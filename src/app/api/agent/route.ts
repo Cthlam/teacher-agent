@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
 import { runAgent } from "@/lib/agent";
 import { toAgentErrorInfo } from "@/lib/agent-error";
+import { withUser } from "@/lib/auth";
+import { prisma } from "@/lib/db";
 import type { AgentMode, AgentRequest } from "@/types";
 
-export async function POST(request: Request) {
+export const POST = withUser(async (user, request: Request) => {
   try {
     const body: AgentRequest = await request.json();
     const { classroomId, message, activeNodeId, mode } = body;
@@ -22,6 +24,13 @@ export async function POST(request: Request) {
       );
     }
 
+    const owned = await prisma.classroom.count({
+      where: { id: classroomId, ownerId: user.id },
+    });
+    if (!owned) {
+      return NextResponse.json({ error: "Classroom not found" }, { status: 404 });
+    }
+
     const agentMode: AgentMode = mode || "local";
     const result = await runAgent(classroomId, message, activeNodeId, agentMode);
     return NextResponse.json(result);
@@ -30,4 +39,4 @@ export async function POST(request: Request) {
     const { message, details } = toAgentErrorInfo(error);
     return NextResponse.json({ error: message, details }, { status: 500 });
   }
-}
+});

@@ -132,7 +132,20 @@ npm run db:push
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000).
+Open [http://localhost:3000](http://localhost:3000). The first time, you'll be asked to create your admin account.
+
+The app only accepts connections from your own computer. Forgot your password? Run `npm run reset-password`.
+
+### Updating from an earlier version
+
+Stop the app, then:
+
+```bash
+npm install
+npm run db:push   # saves a copy of your database in prisma/backups first
+```
+
+Your existing classrooms will belong to the admin account you create.
 
 ---
 
@@ -141,9 +154,12 @@ Open [http://localhost:3000](http://localhost:3000).
 ```
 src/
 ├── app/
-│   ├── page.tsx                     # Home — list and create classrooms
-│   ├── classroom/[id]/page.tsx      # Classroom view (mindmap + chat + node panel)
+│   ├── login/page.tsx               # Login, or first-time admin setup
+│   ├── (app)/                       # Pages that need a login
+│   │   ├── page.tsx                 # Home — list and create classrooms
+│   │   └── classroom/[id]/page.tsx  # Classroom view (mindmap + chat + node panel)
 │   └── api/
+│       ├── auth/                    # POST setup, login, logout
 │       ├── agent/route.ts           # POST /api/agent — runs local or premium agent mode
 │       ├── classrooms/route.ts      # GET / POST classrooms
 │       ├── classrooms/[id]/route.ts # GET / DELETE a classroom
@@ -157,11 +173,12 @@ src/
 ├── lib/
 │   ├── agent.ts                     # Agent runtime (Ollama local default + Claude premium)
 │   ├── context-builder.ts           # Builds focused node context for each prompt
+│   ├── auth.ts                      # Sessions and the withUser route guard
 │   └── db.ts                        # Prisma client singleton
 └── types/
     └── index.ts                     # Shared TypeScript types
 prisma/
-└── schema.prisma                    # SQLite schema (Classroom, Node, Edge, ChatMessage, Quiz)
+└── schema.prisma                    # SQLite schema (User, Session, Classroom, Node, Edge, ChatMessage, Quiz)
 ```
 
 ---
@@ -204,7 +221,8 @@ npm run dev          # Start dev server at http://localhost:3000
 npm run build        # Production build
 npm run start        # Serve production build
 npm test             # Run automated tests (no AI needed)
-npm run db:push      # Sync Prisma schema to SQLite (run after schema changes)
+npm run reset-password # Set a new password for the admin account
+npm run db:push      # Back up the database, then sync Prisma schema to SQLite (run after schema changes)
 npm run db:generate  # Regenerate Prisma client types
 npm run db:studio    # Open Prisma Studio (visual DB browser)
 ```

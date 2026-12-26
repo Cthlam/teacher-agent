@@ -18,7 +18,8 @@ An educational web app where a Claude AI tutor dynamically builds a knowledge gr
 npm run dev          # start dev server on :3000
 npm run build        # production build
 npm test             # automated tests (stand-in AI, temporary database)
-npm run db:push      # sync schema to SQLite (run after schema changes)
+npm run reset-password # set a new admin password from the terminal
+npm run db:push      # back up the database, then sync schema to SQLite (run after schema changes)
 npm run db:studio    # open Prisma Studio
 ```
 
@@ -46,7 +47,8 @@ Context fed to the agent is built by `src/lib/context-builder.ts`, which sends o
 Quiz generation is a separate Claude API call inside `executeToolCall` (not part of the main agent loop) to ensure reliable JSON parsing.
 
 ### Data models (`prisma/schema.prisma`)
-- **Classroom** — container with `title`, `subject`, `description`; cascade-deletes all children
+- **User** / **Session** — accounts (`role`: admin/member) and 30-day logins; only hashes of passwords and session tokens are stored
+- **Classroom** — belongs to a user (`ownerId`); container with `title`, `subject`, `description`; cascade-deletes all children
 - **Node** — `title`, `content` (markdown), `nodeType`, 3D position (`posX/Y/Z`), `isRoot`
 - **Edge** — relationship between two nodes with optional `label`
 - **ChatMessage** — `role` (user/assistant), `content`
@@ -57,7 +59,10 @@ Node types: `root`, `concept`, `example`, `definition`, `summary`, `deep_dive`, 
 Prisma client is a singleton (`src/lib/db.ts`) to prevent connection pooling issues.
 
 ### API routes
+Every route except `/api/auth/*` is wrapped in `withUser` (`src/lib/auth.ts`) and must filter by the owner. Pages that need a login live in `src/app/(app)/`.
 ```
+POST   /api/auth/setup         — create the admin (only while no account exists)
+POST   /api/auth/login, logout
 POST   /api/agent              — run agent (body: message, classroomId, activeNodeId)
 GET    /api/classrooms         — list all
 POST   /api/classrooms         — create
@@ -70,7 +75,7 @@ DELETE /api/edges              — delete by ID (query param)
 ```
 
 ### Frontend components
-- `src/app/classroom/[id]/page.tsx` — main classroom page; orchestrates state for selected node, chat, quiz modal, graph data
+- `src/app/(app)/classroom/[id]/page.tsx` — main classroom page; orchestrates state for selected node, chat, quiz modal, graph data
 - `src/components/MindMap.tsx` — 2D/3D force graph; uses `dynamic` import with `ssr: false`; new nodes glow for 5s via `newNodeIds` Set
 - Chat panel — collapsible bottom drawer; optimistic message add (removed on failure)
 - NodePanel — right slide-out; markdown viewer + inline editor

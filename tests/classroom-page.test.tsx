@@ -16,7 +16,7 @@ vi.mock("next/dynamic", () => ({
     },
 }));
 
-import ClassroomPage from "@/app/classroom/[id]/page";
+import ClassroomPage from "@/app/(app)/classroom/[id]/page";
 
 const note = (id: string) => ({
   id,

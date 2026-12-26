@@ -221,6 +221,9 @@ export default function ClassroomPage({
       if (res.status === 409) {
         return { status: "conflict", current: (await res.json()).current };
       }
+      if (res.status === 401) {
+        return { status: "error", message: (await res.json()).error };
+      }
       if (res.status === 404) {
         return {
           status: "error",
