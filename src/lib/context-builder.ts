@@ -4,6 +4,7 @@ import type { KnowledgeNode, KnowledgeEdge } from "@/types";
 export interface ClassroomContext {
   subject: string;
   title: string;
+  learningGoal?: string | null;
   allNodes: KnowledgeNode[];
   allEdges: KnowledgeEdge[];
   activeNode?: KnowledgeNode | null;
@@ -54,6 +55,7 @@ export async function buildClassroomContext(
   return {
     subject: classroom.subject,
     title: classroom.title,
+    learningGoal: classroom.description,
     allNodes,
     allEdges,
     activeNode,
@@ -66,6 +68,9 @@ export function formatContextForPrompt(ctx: ClassroomContext): string {
   const lines: string[] = [];
 
   lines.push(`## Classroom: "${ctx.title}" — Subject: ${ctx.subject}`);
+  if (ctx.learningGoal?.trim()) {
+    lines.push(`Student's learning goal: ${ctx.learningGoal.trim()}`);
+  }
   lines.push(`Total nodes in knowledge graph: ${ctx.allNodes.length}`);
   lines.push("");
 

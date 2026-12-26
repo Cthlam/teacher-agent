@@ -17,11 +17,12 @@ An educational web app where a Claude AI tutor dynamically builds a knowledge gr
 ```bash
 npm run dev          # start dev server on :3000
 npm run build        # production build
+npm test             # automated tests (stand-in AI, temporary database)
 npm run db:push      # sync schema to SQLite (run after schema changes)
 npm run db:studio    # open Prisma Studio
 ```
 
-No test runner or linter is configured.
+Tests use Vitest and live in `tests/`. No linter is configured.
 
 ## Env setup
 Copy `.env.example` → `.env` (not `.env.local`, which the Prisma CLI does not read) and set:
@@ -76,6 +77,8 @@ DELETE /api/edges              — delete by ID (query param)
 - QuizModal — full-screen overlay with question carousel
 
 ## Non-obvious patterns & gotchas
+- **Note saves**: `PUT /api/nodes/[id]` takes `baseUpdatedAt` and returns 409 if the node changed since; `NodePanel` saves before the page switches or closes a note
+- **Agent failures**: throw `AgentError` (`src/lib/agent-error.ts`) for plain-language messages; if tools already changed the graph, `runAgent` keeps that work and returns `error` alongside it
 - **react-force-graph TypeScript**: callbacks must use `object` parameter type and cast internally (library types are incompatible)
 - **Graph layout**: new nodes placed randomly in a circle around origin; first node at (0, 0)
 - **No ESLint/Prettier**: no formatter is configured — match existing style manually

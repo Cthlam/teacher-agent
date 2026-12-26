@@ -203,6 +203,7 @@ prisma/
 npm run dev          # Start dev server at http://localhost:3000
 npm run build        # Production build
 npm run start        # Serve production build
+npm test             # Run automated tests (no AI needed)
 npm run db:push      # Sync Prisma schema to SQLite (run after schema changes)
 npm run db:generate  # Regenerate Prisma client types
 npm run db:studio    # Open Prisma Studio (visual DB browser)

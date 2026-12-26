@@ -4,6 +4,7 @@ import React, {
   useState,
   useEffect,
   useCallback,
+  useRef,
   use,
 } from "react";
 import { useRouter } from "next/navigation";
@@ -21,10 +22,11 @@ import {
   X,
 } from "lucide-react";
 import clsx from "clsx";
-import NodePanel from "@/components/NodePanel";
+import NodePanel, { type NodePanelHandle } from "@/components/NodePanel";
 import ChatPanel from "@/components/ChatPanel";
 import QuizModal from "@/components/QuizModal";
 import type {
+  AgentErrorInfo,
   AgentMode,
   Classroom,
   GraphData,
@@ -33,6 +35,7 @@ import type {
   KnowledgeEdge,
   ChatMessage,
   AgentResponse,
+  NodeSaveResult,
   Quiz,
 } from "@/types";
 
@@ -45,6 +48,13 @@ const MindMap = dynamic(() => import("@/components/MindMap"), {
     </div>
   ),
 });
+
+/** Carries the API's error message and technical details to the banner */
+class AgentRequestError extends Error {
+  constructor(readonly info: AgentErrorInfo) {
+    super(info.message);
+  }
+}
 
 function buildGraphData(
   nodes: KnowledgeNode[],
@@ -89,14 +99,21 @@ export default function ClassroomPage({
   const [newNodeIds, setNewNodeIds] = useState<Set<string>>(new Set());
   const [chatCollapsed, setChatCollapsed] = useState(false);
   const [nodePanelVisible, setNodePanelVisible] = useState(false);
-  const [agentError, setAgentError] = useState<string | null>(null);
+  const [agentError, setAgentError] = useState<AgentErrorInfo | null>(null);
   const [pageLoading, setPageLoading] = useState(true);
   const [agentMode, setAgentMode] = useState<AgentMode>("local");
+  const nodePanelRef = useRef<NodePanelHandle>(null);
 
   // Load classroom data
   useEffect(() => {
     fetchClassroom();
   }, [id]);
+
+  const applyClassroom = (data: Classroom & { messages: ChatMessage[] }) => {
+    setClassroom(data);
+    setGraphData(buildGraphData(data.nodes, data.edges));
+    setChatMessages(data.messages);
+  };
 
   const fetchClassroom = async () => {
     try {
@@ -105,32 +122,48 @@ export default function ClassroomPage({
         router.push("/");
         return;
       }
-      const data: Classroom & {
-        messages: ChatMessage[];
-      } = await res.json();
-
-      setClassroom(data);
-      setGraphData(buildGraphData(data.nodes, data.edges));
-      setChatMessages(
-        (data.messages as ChatMessage[]).map((m) => ({
-          ...m,
-          role: m.role as "user" | "assistant",
-        }))
-      );
+      applyClassroom(await res.json());
     } finally {
       setPageLoading(false);
     }
   };
 
-  const handleNodeClick = useCallback((node: GraphNode) => {
-    setSelectedNodeId(node.id);
-    setNodePanelVisible(true);
-  }, []);
+  /** Saves the open note first. False means it couldn't, so stay on it. */
+  const canLeaveNode = async () =>
+    (await nodePanelRef.current?.saveIfEditing()) ?? true;
 
-  const handleCloseNodePanel = useCallback(() => {
+  /** Reloads after the tutor's changes, without ever leaving the page */
+  const refreshClassroom = async () => {
+    try {
+      const res = await fetch(`/api/classrooms/${id}`);
+      if (!res.ok) throw new Error(`Refresh failed: ${res.status}`);
+      applyClassroom(await res.json());
+    } catch (err) {
+      setAgentError({
+        message: "Couldn't show the latest changes. Reload the page to see them.",
+        details: String(err),
+      });
+    }
+  };
+
+  const handleNodeClick = useCallback(
+    async (node: GraphNode) => {
+      if (node.id === selectedNodeId || !(await canLeaveNode())) return;
+      setSelectedNodeId(node.id);
+      setNodePanelVisible(true);
+    },
+    [selectedNodeId]
+  );
+
+  const handleCloseNodePanel = useCallback(async () => {
+    if (!(await canLeaveNode())) return;
     setNodePanelVisible(false);
     setSelectedNodeId(null);
   }, []);
+
+  const handleBack = async () => {
+    if (await canLeaveNode()) router.push("/");
+  };
 
   const selectedNode = classroom?.nodes.find((n) => n.id === selectedNodeId);
 
@@ -148,24 +181,13 @@ export default function ClassroomPage({
         .filter(Boolean)
     : [];
 
-  const handleNodeUpdate = async (
-    nodeId: string,
-    title: string,
-    content: string
-  ) => {
-    const res = await fetch(`/api/nodes/${nodeId}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, content }),
-    });
-    const updated = await res.json();
-
+  const applyNode = (updated: KnowledgeNode) => {
     setClassroom((prev) =>
       prev
         ? {
             ...prev,
             nodes: prev.nodes.map((n) =>
-              n.id === nodeId ? { ...n, ...updated } : n
+              n.id === updated.id ? { ...n, ...updated } : n
             ),
           }
         : prev
@@ -173,9 +195,46 @@ export default function ClassroomPage({
     setGraphData((prev) => ({
       ...prev,
       nodes: prev.nodes.map((n) =>
-        n.id === nodeId ? { ...n, title, content } : n
+        n.id === updated.id
+          ? { ...n, title: updated.title, content: updated.content }
+          : n
       ),
     }));
+  };
+
+  const handleNodeUpdate = async (
+    nodeId: string,
+    title: string,
+    content: string,
+    baseUpdatedAt: string
+  ): Promise<NodeSaveResult> => {
+    try {
+      const res = await fetch(`/api/nodes/${nodeId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title, content, baseUpdatedAt }),
+      });
+      if (res.ok) {
+        applyNode(await res.json());
+        return { status: "saved" };
+      }
+      if (res.status === 409) {
+        return { status: "conflict", current: (await res.json()).current };
+      }
+      if (res.status === 404) {
+        return {
+          status: "error",
+          message:
+            "This note no longer exists. Copy your text if you need it, then press Cancel.",
+        };
+      }
+    } catch (err) {
+      console.error(err);
+    }
+    return {
+      status: "error",
+      message: "Your changes couldn't be saved. They're still here, so try again.",
+    };
   };
 
   const requestAgent = async (
@@ -194,18 +253,24 @@ export default function ClassroomPage({
     });
     const data = await res.json().catch(() => null);
     if (!res.ok || !data?.graphUpdates) {
-      throw new Error(data?.error || "The AI tutor couldn't respond.");
+      throw new AgentRequestError({
+        message: data?.error || "The tutor couldn't respond. Please try again.",
+        details: data?.details,
+      });
     }
     return data;
   };
 
-  const handleAgentError = async (err: unknown) => {
+  const handleAgentError = (err: unknown) => {
     console.error(err);
     setAgentError(
-      err instanceof Error ? err.message : "The AI tutor couldn't respond."
+      err instanceof AgentRequestError
+        ? err.info
+        : {
+            message: "Couldn't reach the app. Check that it's still running.",
+            details: String(err),
+          }
     );
-    // The agent may have changed the graph before failing
-    await fetchClassroom().catch(console.error);
   };
 
   const handleGenerateQuiz = async (nodeId: string) => {
@@ -221,12 +286,16 @@ export default function ClassroomPage({
       if (data.graphUpdates.generatedQuiz) {
         setActiveQuiz(data.graphUpdates.generatedQuiz);
       } else {
-        setAgentError("The AI tutor couldn't create a quiz. Please try again.");
+        setAgentError(
+          data.error ?? {
+            message: "The tutor couldn't create a quiz. Please try again.",
+          }
+        );
       }
 
-      await fetchClassroom();
+      await refreshClassroom();
     } catch (err) {
-      await handleAgentError(err);
+      handleAgentError(err);
     } finally {
       setIsAgentLoading(false);
     }
@@ -249,6 +318,7 @@ export default function ClassroomPage({
     try {
       const data = await requestAgent(message, selectedNodeId);
       setLastResponse(data);
+      if (data.error) setAgentError(data.error);
 
       // Update graph with new nodes/edges
       if (
@@ -260,7 +330,7 @@ export default function ClassroomPage({
         setNewNodeIds(newIds);
         setTimeout(() => setNewNodeIds(new Set()), 5000);
 
-        await fetchClassroom();
+        await refreshClassroom();
       } else {
         // Just update chat messages
         setChatMessages((prev) =>
@@ -285,7 +355,7 @@ export default function ClassroomPage({
       return true;
     } catch (err) {
       setChatMessages((prev) => prev.filter((m) => m.id !== optimisticMsg.id));
-      await handleAgentError(err);
+      handleAgentError(err);
       return false;
     } finally {
       setIsAgentLoading(false);
@@ -321,7 +391,8 @@ export default function ClassroomPage({
       {/* Top bar */}
       <header className="h-10 shrink-0 border-b border-border flex items-center gap-3 px-3 bg-bg-secondary">
         <button
-          onClick={() => router.push("/")}
+          onClick={handleBack}
+          title="Back to classrooms"
           className="p-1.5 rounded hover:bg-bg-tertiary text-text-secondary hover:text-text-primary transition-colors"
         >
           <ArrowLeft size={14} />
@@ -435,9 +506,15 @@ export default function ClassroomPage({
               className="shrink-0 flex items-start gap-2 px-3 py-2 border-t border-accent-red/30 bg-accent-red/10 text-accent-red text-xs"
             >
               <AlertCircle size={14} className="shrink-0 mt-px" />
-              <span className="flex-1 min-w-0 break-words max-h-20 overflow-y-auto">
-                {agentError}
-              </span>
+              <div className="flex-1 min-w-0 break-words max-h-28 overflow-y-auto">
+                {agentError.message}
+                {agentError.details && (
+                  <details className="mt-1 text-text-secondary">
+                    <summary className="cursor-pointer">Show details</summary>
+                    <p className="mt-1 font-mono">{agentError.details}</p>
+                  </details>
+                )}
+              </div>
               <button
                 onClick={() => setAgentError(null)}
                 className="shrink-0 hover:text-text-primary transition-colors"
@@ -499,9 +576,11 @@ export default function ClassroomPage({
           <div className="w-72 shrink-0 overflow-hidden flex flex-col">
             <NodePanel
               key={selectedNode.id}
+              ref={nodePanelRef}
               node={selectedNode}
               onClose={handleCloseNodePanel}
               onUpdate={handleNodeUpdate}
+              onUseCurrent={applyNode}
               onGenerateQuiz={handleGenerateQuiz}
               connectedNodeTitles={connectedNodeTitles}
             />

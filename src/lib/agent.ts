@@ -1,7 +1,9 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { prisma } from "./db";
+import { AgentError, toAgentErrorInfo } from "./agent-error";
 import { buildClassroomContext, formatContextForPrompt } from "./context-builder";
 import type {
+  AgentErrorInfo,
   AgentMode,
   AgentResponse,
   KnowledgeNode,
@@ -197,6 +199,14 @@ interface ToolInput {
 interface ToolExecutionState {
   mode: AgentMode;
   classroomId: string;
+  /** Filled in as tools run, so finished work survives a later failure */
+  updates: AgentResponse["graphUpdates"];
+}
+
+interface AgentLoopResult {
+  text: string;
+  /** True if the AI hit its step or length limit before finishing */
+  cutOff: boolean;
 }
 
 async function generateQuizWithClaude(
@@ -206,8 +216,8 @@ async function generateQuizWithClaude(
   difficulty: string
 ): Promise<string> {
   if (!process.env.ANTHROPIC_API_KEY) {
-    throw new Error(
-      "Premium mode requires ANTHROPIC_API_KEY. Set it in your environment."
+    throw new AgentError(
+      "Premium mode needs a Claude API key. Add ANTHROPIC_API_KEY to your settings file, then restart the app."
     );
   }
 
@@ -268,19 +278,34 @@ Title: ${title}
 ${content}`;
 }
 
-async function postOllamaChat(body: Record<string, unknown>): Promise<Response> {
+async function postOllamaChat<T>(
+  body: { model: string } & Record<string, unknown>
+): Promise<T> {
+  let response: Response;
   try {
-    return await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
+    response = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
   } catch (error) {
-    console.error("Ollama connection error:", error);
-    throw new Error(
-      "Couldn't reach the local AI. Make sure Ollama is running, or switch to Premium mode."
+    throw new AgentError(
+      "Couldn't reach the local AI. Make sure Ollama is running, or switch to Premium mode.",
+      `${OLLAMA_BASE_URL}: ${error instanceof Error ? error.message : error}`
     );
   }
+
+  if (!response.ok) {
+    const details = `Ollama ${response.status}: ${await response.text()}`;
+    throw new AgentError(
+      response.status === 404
+        ? `The local AI model "${body.model}" isn't installed. Run "ollama pull ${body.model}", or switch to Premium mode.`
+        : "The local AI ran into a problem. Try again, or switch to Premium mode.",
+      details
+    );
+  }
+
+  return (await response.json()) as T;
 }
 
 async function generateQuizWithOllama(
@@ -289,7 +314,7 @@ async function generateQuizWithOllama(
   numQuestions: number,
   difficulty: string
 ): Promise<string> {
-  const response = await postOllamaChat({
+  const payload = await postOllamaChat<{ message?: { content?: string } }>({
     model: OLLAMA_QUIZ_MODEL,
     stream: false,
     format: "json",
@@ -300,15 +325,6 @@ async function generateQuizWithOllama(
       },
     ],
   });
-
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Ollama quiz request failed: ${errorText}`);
-  }
-
-  const payload = (await response.json()) as {
-    message?: { content?: string };
-  };
 
   return payload.message?.content || "";
 }
@@ -487,6 +503,9 @@ async function executeToolCall(
       } catch {
         return { result: "Failed to generate quiz" };
       }
+      if (!Array.isArray(quizData?.questions) || quizData.questions.length === 0) {
+        return { result: "Failed to generate quiz" };
+      }
 
       const quiz = await prisma.quiz.create({
         data: {
@@ -510,6 +529,21 @@ async function executeToolCall(
     default:
       return { result: `Unknown tool: ${toolName}` };
   }
+}
+
+/** Runs one tool, records what it changed, and returns the text for the AI */
+async function runTool(
+  toolName: string,
+  toolInput: ToolInput,
+  state: ToolExecutionState
+): Promise<string> {
+  const outcome = await executeToolCall(toolName, toolInput, state);
+  const { updates } = state;
+  if (outcome.createdNode) updates.createdNodes.push(outcome.createdNode);
+  if (outcome.updatedNode) updates.updatedNodes.push(outcome.updatedNode);
+  if (outcome.createdEdge) updates.createdEdges.push(outcome.createdEdge);
+  if (outcome.generatedQuiz) updates.generatedQuiz = outcome.generatedQuiz;
+  return outcome.result;
 }
 
 const SYSTEM_PROMPT = `You are an expert AI tutor helping a student learn deeply about their chosen subject. You have access to an interactive knowledge mindmap that you can build and expand as the conversation progresses.
@@ -539,6 +573,8 @@ const SYSTEM_PROMPT = `You are an expert AI tutor helping a student learn deeply
 ## Context
 The classroom context below shows what's already in the knowledge graph. Reference existing nodes by their IDs rather than duplicating content.`;
 
+const MAX_ITERATIONS = 10;
+
 interface ClaudeAgentContentBlock {
   type: "text" | "tool_use";
   id?: string;
@@ -564,27 +600,15 @@ async function runPremiumAgentLoop(
   systemWithContext: string,
   messages: Anthropic.MessageParam[],
   state: ToolExecutionState
-) {
+): Promise<AgentLoopResult> {
   if (!process.env.ANTHROPIC_API_KEY) {
-    throw new Error(
-      "Premium mode requires ANTHROPIC_API_KEY. Set it in your environment."
+    throw new AgentError(
+      "Premium mode needs a Claude API key. Add ANTHROPIC_API_KEY to your settings file, then restart the app."
     );
   }
 
-  const createdNodes: KnowledgeNode[] = [];
-  const updatedNodes: KnowledgeNode[] = [];
-  const createdEdges: KnowledgeEdge[] = [];
-  let generatedQuiz: Quiz | undefined;
-  let finalText = "";
-
   let currentMessages = [...messages];
-  let continueLoop = true;
-  let iterations = 0;
-  const MAX_ITERATIONS = 10;
-
-  while (continueLoop && iterations < MAX_ITERATIONS) {
-    iterations++;
-
+  for (let i = 0; i < MAX_ITERATIONS; i++) {
     const response = await anthropicClient.messages.create({
       model: CLAUDE_AGENT_MODEL,
       max_tokens: 4096,
@@ -597,59 +621,35 @@ async function runPremiumAgentLoop(
       messages: currentMessages,
     });
 
-    if (
-      response.stop_reason === "end_turn" ||
-      response.stop_reason === "stop_sequence"
-    ) {
-      finalText = response.content
+    if (response.stop_reason !== "tool_use") {
+      const text = response.content
         .filter((b): b is Anthropic.TextBlock => b.type === "text")
         .map((b) => b.text)
         .join("");
-      continueLoop = false;
-    } else if (response.stop_reason === "tool_use") {
-      const toolUseBlocks = response.content.filter(
-        (b): b is Anthropic.ToolUseBlock => b.type === "tool_use"
-      );
-      const toolResults: Anthropic.ToolResultBlockParam[] = [];
-
-      for (const block of toolUseBlocks) {
-        const toolResult = await executeToolCall(
-          block.name,
-          block.input as ToolInput,
-          state
-        );
-
-        if (toolResult.createdNode) createdNodes.push(toolResult.createdNode);
-        if (toolResult.updatedNode) updatedNodes.push(toolResult.updatedNode);
-        if (toolResult.createdEdge) createdEdges.push(toolResult.createdEdge);
-        if (toolResult.generatedQuiz) generatedQuiz = toolResult.generatedQuiz;
-
-        toolResults.push({
-          type: "tool_result",
-          tool_use_id: block.id,
-          content: toolResult.result,
-        });
-      }
-
-      currentMessages = [
-        ...currentMessages,
-        { role: "assistant", content: response.content },
-        { role: "user", content: toolResults },
-      ];
-    } else {
-      continueLoop = false;
+      return { text, cutOff: response.stop_reason === "max_tokens" };
     }
+
+    const toolUseBlocks = response.content.filter(
+      (b): b is Anthropic.ToolUseBlock => b.type === "tool_use"
+    );
+    const toolResults: Anthropic.ToolResultBlockParam[] = [];
+
+    for (const block of toolUseBlocks) {
+      toolResults.push({
+        type: "tool_result",
+        tool_use_id: block.id,
+        content: await runTool(block.name, block.input as ToolInput, state),
+      });
+    }
+
+    currentMessages = [
+      ...currentMessages,
+      { role: "assistant", content: response.content },
+      { role: "user", content: toolResults },
+    ];
   }
 
-  return {
-    message: finalText,
-    graphUpdates: {
-      createdNodes,
-      updatedNodes,
-      createdEdges,
-      generatedQuiz,
-    },
-  } as AgentResponse;
+  return { text: "", cutOff: true };
 }
 
 function parseOllamaToolInput(input: Record<string, unknown> | string): ToolInput {
@@ -667,13 +667,7 @@ async function runLocalAgentLoop(
   systemWithContext: string,
   messages: Anthropic.MessageParam[],
   state: ToolExecutionState
-) {
-  const createdNodes: KnowledgeNode[] = [];
-  const updatedNodes: KnowledgeNode[] = [];
-  const createdEdges: KnowledgeEdge[] = [];
-  let generatedQuiz: Quiz | undefined;
-  let finalText = "";
-
+): Promise<AgentLoopResult> {
   const currentMessages: OllamaMessage[] = [
     { role: "system", content: systemWithContext },
     ...messages.map((m) => ({
@@ -682,14 +676,11 @@ async function runLocalAgentLoop(
     })),
   ];
 
-  let continueLoop = true;
-  let iterations = 0;
-  const MAX_ITERATIONS = 10;
-
-  while (continueLoop && iterations < MAX_ITERATIONS) {
-    iterations++;
-
-    const response = await postOllamaChat({
+  for (let i = 0; i < MAX_ITERATIONS; i++) {
+    const payload = await postOllamaChat<{
+      message?: { content?: string; tool_calls?: OllamaToolCall[] };
+      done_reason?: string;
+    }>({
       model: OLLAMA_AGENT_MODEL,
       stream: false,
       messages: currentMessages,
@@ -703,23 +694,12 @@ async function runLocalAgentLoop(
       })),
     });
 
-    if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`Ollama agent request failed: ${errorText}`);
+    const assistantText = payload.message?.content || "";
+    const toolCalls = payload.message?.tool_calls || [];
+
+    if (toolCalls.length === 0) {
+      return { text: assistantText, cutOff: payload.done_reason === "length" };
     }
-
-    const payload = (await response.json()) as {
-      message?: {
-        content?: string;
-        tool_calls?: OllamaToolCall[];
-      };
-    };
-
-    const assistantMessage = payload.message;
-    if (!assistantMessage) break;
-
-    const assistantText = assistantMessage.content || "";
-    const toolCalls = assistantMessage.tool_calls || [];
 
     currentMessages.push({
       role: "assistant",
@@ -727,38 +707,30 @@ async function runLocalAgentLoop(
       tool_calls: toolCalls,
     });
 
-    if (toolCalls.length === 0) {
-      finalText = assistantText;
-      continueLoop = false;
-      continue;
-    }
-
     for (const toolCall of toolCalls) {
       const toolName = toolCall.function.name;
       const toolInput = parseOllamaToolInput(toolCall.function.arguments);
-      const toolResult = await executeToolCall(toolName, toolInput, state);
-
-      if (toolResult.createdNode) createdNodes.push(toolResult.createdNode);
-      if (toolResult.updatedNode) updatedNodes.push(toolResult.updatedNode);
-      if (toolResult.createdEdge) createdEdges.push(toolResult.createdEdge);
-      if (toolResult.generatedQuiz) generatedQuiz = toolResult.generatedQuiz;
-
       currentMessages.push({
         role: "tool",
-        content: toolResult.result,
+        content: await runTool(toolName, toolInput, state),
       });
     }
   }
 
-  return {
-    message: finalText,
-    graphUpdates: {
-      createdNodes,
-      updatedNodes,
-      createdEdges,
-      generatedQuiz,
-    },
-  } as AgentResponse;
+  return { text: "", cutOff: true };
+}
+
+/** Makes sure the student always gets a reply, even if the AI stopped early */
+function finishMessage({ text, cutOff }: AgentLoopResult, didWork: boolean): string {
+  if (text.trim()) {
+    return cutOff ? `${text}\n\n*I ran out of room. Ask me to continue.*` : text;
+  }
+  if (!didWork) {
+    throw new AgentError("The tutor didn't give an answer. Please try again.");
+  }
+  return cutOff
+    ? "I made some changes but ran out of room to finish. Ask me to continue."
+    : "Done. I've made the changes you asked for.";
 }
 
 export async function runAgent(
@@ -794,25 +766,42 @@ export async function runAgent(
   ];
 
   const systemWithContext = `${SYSTEM_PROMPT}\n\n---\n\n## Current Knowledge Graph Context\n${contextStr}`;
-  const state: ToolExecutionState = { mode, classroomId };
+  const updates: AgentResponse["graphUpdates"] = {
+    createdNodes: [],
+    updatedNodes: [],
+    createdEdges: [],
+  };
+  const state: ToolExecutionState = { mode, classroomId, updates };
+  const didWork = () =>
+    updates.createdNodes.length > 0 ||
+    updates.updatedNodes.length > 0 ||
+    updates.createdEdges.length > 0 ||
+    !!updates.generatedQuiz;
 
-  let result: AgentResponse;
+  let message: string;
+  let partialError: AgentErrorInfo | undefined;
   try {
-    result =
+    const result =
       mode === "premium"
         ? await runPremiumAgentLoop(systemWithContext, messages, state)
         : await runLocalAgentLoop(systemWithContext, messages, state);
+    message = finishMessage(result, didWork());
   } catch (error) {
-    // Don't keep an unanswered message; the student will likely resend it
-    await prisma.chatMessage.deleteMany({ where: { id: savedUserMessage.id } });
-    throw error;
+    if (!didWork()) {
+      // Don't keep an unanswered message; the student will likely resend it
+      await prisma.chatMessage.deleteMany({ where: { id: savedUserMessage.id } });
+      throw error;
+    }
+    // Keep the finished work and the question so the tutor can carry on
+    console.error("Agent stopped partway:", error);
+    partialError = toAgentErrorInfo(error);
+    message =
+      "I only got partway through this. What I finished so far has been kept. Ask me to continue.";
   }
 
-  if (result.message) {
-    await prisma.chatMessage.create({
-      data: { classroomId, role: "assistant", content: result.message },
-    });
-  }
+  await prisma.chatMessage.create({
+    data: { classroomId, role: "assistant", content: message },
+  });
 
-  return result;
+  return { message, graphUpdates: updates, error: partialError };
 }

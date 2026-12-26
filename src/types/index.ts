@@ -96,6 +96,17 @@ export interface GraphData {
   links: GraphLink[];
 }
 
+/** A plain-language message, with optional technical details */
+export interface AgentErrorInfo {
+  message: string;
+  details?: string;
+}
+
+export type NodeSaveResult =
+  | { status: "saved" }
+  | { status: "conflict"; current: KnowledgeNode }
+  | { status: "error"; message: string };
+
 // Agent response types
 export interface AgentResponse {
   message: string;
@@ -105,6 +116,8 @@ export interface AgentResponse {
     createdEdges: KnowledgeEdge[];
     generatedQuiz?: Quiz;
   };
+  /** Set when the agent failed partway but its finished work was kept */
+  error?: AgentErrorInfo;
 }
 
 export interface AgentRequest {
