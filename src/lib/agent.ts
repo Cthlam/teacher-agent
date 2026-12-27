@@ -1,7 +1,16 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { prisma } from "./db";
+import {
+  anthropicClient,
+  CLAUDE_AGENT_MODEL,
+  completeText,
+  OLLAMA_AGENT_MODEL,
+  postOllamaChat,
+  requireClaudeKey,
+} from "./ai";
 import { AgentError, toAgentErrorInfo } from "./agent-error";
 import { buildClassroomContext, formatContextForPrompt } from "./context-builder";
+import { RECENT_MESSAGES } from "./summary";
 import type {
   AgentErrorInfo,
   AgentMode,
@@ -11,17 +20,6 @@ import type {
   Quiz,
   QuizQuestion,
 } from "@/types";
-
-const anthropicClient = new Anthropic({
-  apiKey: process.env.ANTHROPIC_API_KEY,
-});
-
-const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL || "http://localhost:11434";
-const OLLAMA_AGENT_MODEL = process.env.OLLAMA_AGENT_MODEL || "qwen3:14b";
-const OLLAMA_QUIZ_MODEL = process.env.OLLAMA_QUIZ_MODEL || OLLAMA_AGENT_MODEL;
-const CLAUDE_AGENT_MODEL = process.env.CLAUDE_AGENT_MODEL || "claude-sonnet-4-6";
-const CLAUDE_QUIZ_MODEL =
-  process.env.CLAUDE_QUIZ_MODEL || "claude-haiku-4-5-20251001";
 
 interface AgentTool {
   name: string;
@@ -204,50 +202,7 @@ interface AgentLoopResult {
   cutOff: boolean;
 }
 
-async function generateQuizWithClaude(
-  title: string,
-  content: string,
-  numQuestions: number,
-  difficulty: string
-): Promise<string> {
-  if (!process.env.ANTHROPIC_API_KEY) {
-    throw new AgentError(
-      "Premium mode needs a Claude API key. Add ANTHROPIC_API_KEY to your settings file, then restart the app."
-    );
-  }
-
-  const quizResponse = await anthropicClient.messages.create({
-    model: CLAUDE_QUIZ_MODEL,
-    max_tokens: 2048,
-    messages: [
-      {
-        role: "user",
-        content: `Generate a ${difficulty} multiple-choice quiz with ${Math.min(numQuestions, 10)} questions about the following content.
-
-Return ONLY valid JSON (no markdown, no code blocks) in this exact format:
-{
-  "title": "Quiz title",
-  "questions": [
-    {
-      "question": "Question text?",
-      "options": ["Option A", "Option B", "Option C", "Option D"],
-      "correctIndex": 0,
-      "explanation": "Why this is correct"
-    }
-  ]
-}
-
-Content to quiz about:
-Title: ${title}
-${content}`,
-      },
-    ],
-  });
-
-  return quizResponse.content[0].type === "text" ? quizResponse.content[0].text : "";
-}
-
-function buildOllamaQuizPrompt(
+function buildQuizPrompt(
   title: string,
   content: string,
   numQuestions: number,
@@ -271,70 +226,6 @@ Return ONLY valid JSON (no markdown, no code blocks) in this exact format:
 Content to quiz about:
 Title: ${title}
 ${content}`;
-}
-
-async function postOllamaChat<T>(
-  body: { model: string } & Record<string, unknown>
-): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-  } catch (error) {
-    throw new AgentError(
-      "Couldn't reach the local AI. Make sure Ollama is running, or switch to Premium mode.",
-      `${OLLAMA_BASE_URL}: ${error instanceof Error ? error.message : error}`
-    );
-  }
-
-  if (!response.ok) {
-    const details = `Ollama ${response.status}: ${await response.text()}`;
-    throw new AgentError(
-      response.status === 404
-        ? `The local AI model "${body.model}" isn't installed. Run "ollama pull ${body.model}", or switch to Premium mode.`
-        : "The local AI ran into a problem. Try again, or switch to Premium mode.",
-      details
-    );
-  }
-
-  return (await response.json()) as T;
-}
-
-async function generateQuizWithOllama(
-  title: string,
-  content: string,
-  numQuestions: number,
-  difficulty: string
-): Promise<string> {
-  const payload = await postOllamaChat<{ message?: { content?: string } }>({
-    model: OLLAMA_QUIZ_MODEL,
-    stream: false,
-    format: "json",
-    messages: [
-      {
-        role: "user",
-        content: buildOllamaQuizPrompt(title, content, numQuestions, difficulty),
-      },
-    ],
-  });
-
-  return payload.message?.content || "";
-}
-
-async function generateQuiz(
-  title: string,
-  content: string,
-  numQuestions: number,
-  difficulty: string,
-  mode: AgentMode
-): Promise<string> {
-  if (mode === "premium") {
-    return generateQuizWithClaude(title, content, numQuestions, difficulty);
-  }
-  return generateQuizWithOllama(title, content, numQuestions, difficulty);
 }
 
 async function executeToolCall(
@@ -493,12 +384,10 @@ async function executeToolCall(
       const node = await findNode(node_id);
       if (!node) return { result: `Node ${node_id} not found` };
 
-      const rawText = await generateQuiz(
-        node.title,
-        node.content,
-        num_questions,
-        difficulty,
-        mode
+      const { text: rawText } = await completeText(
+        buildQuizPrompt(node.title, node.content, num_questions, difficulty),
+        mode,
+        { json: true }
       );
 
       let quizData: { title: string; questions: QuizQuestion[] };
@@ -578,6 +467,8 @@ const SYSTEM_PROMPT = `You are an expert AI tutor helping a student learn deeply
 The classroom context below shows what's already in the knowledge graph. Reference existing nodes by their IDs rather than duplicating content.`;
 
 const MAX_ITERATIONS = 10;
+/** Limits the chat sent to the AI if summaries have fallen behind */
+const MAX_HISTORY = 40;
 
 interface ClaudeAgentContentBlock {
   type: "text" | "tool_use";
@@ -605,11 +496,7 @@ async function runPremiumAgentLoop(
   messages: Anthropic.MessageParam[],
   state: ToolExecutionState
 ): Promise<AgentLoopResult> {
-  if (!process.env.ANTHROPIC_API_KEY) {
-    throw new AgentError(
-      "Premium mode needs a Claude API key. Add ANTHROPIC_API_KEY to your settings file, then restart the app."
-    );
-  }
+  requireClaudeKey();
 
   let currentMessages = [...messages];
   for (let i = 0; i < MAX_ITERATIONS; i++) {
@@ -746,12 +633,16 @@ export async function runAgent(
   const ctx = await buildClassroomContext(classroomId, activeNodeId);
   const contextStr = formatContextForPrompt(ctx);
 
-  // Fetch the 20 most recent messages, then restore chronological order
+  // Send the recent messages, plus older ones the summary doesn't cover yet
+  const total = await prisma.chatMessage.count({ where: { classroomId } });
   const history = (
     await prisma.chatMessage.findMany({
       where: { classroomId },
-      orderBy: { createdAt: "desc" },
-      take: 20,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: Math.min(
+        Math.max(total - ctx.summarizedMessages, RECENT_MESSAGES),
+        MAX_HISTORY
+      ),
     })
   ).reverse();
   // The Claude API expects the conversation to open with a user message

@@ -35,6 +35,8 @@ export interface Classroom {
   title: string;
   subject: string;
   description?: string | null;
+  /** "Story so far": markdown that links to notes as [Title](note:<id>) */
+  summary?: string | null;
   createdAt: string;
   updatedAt: string;
   nodes: KnowledgeNode[];

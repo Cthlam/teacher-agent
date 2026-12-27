@@ -27,12 +27,14 @@ const note = (id: string) => ({
 });
 const put = vi.fn<(url: string, body: Record<string, string>) => Response | Promise<Response>>();
 const agent = vi.fn<() => Response>();
+const summary = vi.fn<() => Response>();
 
 beforeEach(async () => {
   Element.prototype.scrollIntoView = vi.fn();
   vi.spyOn(console, "error").mockImplementation(() => {});
   push.mockReset();
   agent.mockReset();
+  summary.mockReset();
   put.mockReset();
   put.mockImplementation((url, body) =>
     Response.json({ id: url.split("/").pop(), ...body, updatedAt: "v2" })
@@ -40,6 +42,7 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     if (init?.method === "PUT") return put(url, JSON.parse(init.body as string));
     if (url === "/api/agent") return agent();
+    if (url.endsWith("/summary")) return summary();
     return Response.json({
       id: "c",
       title: "C",
@@ -146,6 +149,40 @@ it("lets the student take the tutor's version", async () => {
   expect(put).toHaveBeenCalledOnce();
   expect(screen.getByText("Tutor text")).toBeTruthy();
   expect(screen.queryByText("Mine")).toBeNull();
+});
+
+async function chat() {
+  agent.mockReturnValue(
+    Response.json({
+      message: "Sure",
+      graphUpdates: { createdNodes: [], updatedNodes: [], createdEdges: [] },
+    })
+  );
+  const input = screen.getByPlaceholderText("Ask your tutor anything...");
+  fireEvent.change(input, { target: { value: "Hi" } });
+  await act(async () => void fireEvent.keyDown(input, { key: "Enter" }));
+  await screen.findByText("Sure");
+}
+
+it("shows the story after a reply, with links that open notes", async () => {
+  summary.mockReturnValue(
+    Response.json({ summary: "- Met [Old name](note:b) and [Gone](note:zzz)" })
+  );
+  await chat();
+  await click(await screen.findByText("Story so far"));
+  expect(screen.getByText("Gone").tagName).toBe("SPAN");
+  // Uses the note's current title
+  await click(screen.getByRole("button", { name: "Title b" }));
+  expect(screen.getByText("Text b")).toBeTruthy();
+});
+
+it("carries on quietly if the summary fails", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  summary.mockReturnValue(new Response("{}", { status: 500 }));
+  await chat();
+  expect(summary).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByText("Story so far")).toBeNull();
 });
 
 it("shows AI errors with details and gives the message back", async () => {

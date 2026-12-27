@@ -45,6 +45,18 @@ interface MindMapProps {
   onNodeClick: (node: GraphNode) => void;
   viewMode: "2d" | "3d";
   newNodeIds?: Set<string>;
+  /** Centers the map on a node; pass a new object to center again */
+  focus?: { nodeId: string } | null;
+}
+
+/** The parts of the force-graph ref used here */
+interface GraphHandle {
+  centerAt?: (x: number, y: number, ms: number) => void;
+  cameraPosition?: (
+    position: { x: number; y: number; z: number },
+    lookAt: { x: number; y: number; z: number },
+    ms: number
+  ) => void;
 }
 
 export default function MindMap({
@@ -53,8 +65,10 @@ export default function MindMap({
   onNodeClick,
   viewMode,
   newNodeIds = new Set(),
+  focus = null,
 }: MindMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const graphRef = useRef<GraphHandle>(null);
   const [dimensions, setDimensions] = useState({ width: 800, height: 600 });
   const [mounted, setMounted] = useState(false);
 
@@ -138,6 +152,19 @@ export default function MindMap({
     [graphData.nodes, graphData.links]
   );
 
+  useEffect(() => {
+    const node = graphData.nodes.find((n) => n.id === focus?.nodeId);
+    const graph = graphRef.current;
+    if (!node || !graph) return;
+    const { x = 0, y = 0, z = 0 } = node;
+    if (viewMode === "2d") {
+      graph.centerAt?.(x, y, 600);
+    } else {
+      graph.cameraPosition?.({ x, y, z: z + 200 }, { x, y, z }, 600);
+    }
+    // Only move the map when asked to, not whenever the graph changes
+  }, [focus]);
+
   if (!mounted) {
     return (
       <div
@@ -152,6 +179,7 @@ export default function MindMap({
   // Using eslint-disable to avoid react-force-graph generic type conflicts
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const commonProps: Record<string, any> = {
+    ref: graphRef,
     graphData: stableData,
     width: dimensions.width,
     height: dimensions.height,

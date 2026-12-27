@@ -5,6 +5,8 @@ export interface ClassroomContext {
   subject: string;
   title: string;
   learningGoal?: string | null;
+  summary?: string | null;
+  summarizedMessages: number;
   allNodes: KnowledgeNode[];
   allEdges: KnowledgeEdge[];
   activeNode?: KnowledgeNode | null;
@@ -56,6 +58,8 @@ export async function buildClassroomContext(
     subject: classroom.subject,
     title: classroom.title,
     learningGoal: classroom.description,
+    summary: classroom.summary,
+    summarizedMessages: classroom.summarizedMessages,
     allNodes,
     allEdges,
     activeNode,
@@ -73,6 +77,15 @@ export function formatContextForPrompt(ctx: ClassroomContext): string {
   }
   lines.push(`Total nodes in knowledge graph: ${ctx.allNodes.length}`);
   lines.push("");
+
+  if (ctx.summary) {
+    lines.push(`### Story So Far`);
+    lines.push(
+      `A summary of the older part of this conversation, which the student also sees. Links look like [Title](note:ID) and point to nodes; read one with get_node_content when it matters.`
+    );
+    lines.push(ctx.summary);
+    lines.push("");
+  }
 
   if (ctx.activeNode) {
     lines.push(`### Currently Viewing Node`);

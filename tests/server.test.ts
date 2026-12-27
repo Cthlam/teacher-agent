@@ -1,6 +1,7 @@
 import "./cookies";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/agent/route";
+import { POST as POST_SUMMARY } from "@/app/api/classrooms/[id]/summary/route";
 import { PUT } from "@/app/api/nodes/[id]/route";
 import { startSession } from "@/lib/auth";
 import { prisma } from "@/lib/db";
@@ -69,8 +70,8 @@ const savedChat = async () =>
   ).map((m) => m.content);
 
 describe("tutor memory", () => {
-  it("sends the most recent messages, opening with the student", async () => {
-    for (let i = 0; i < 31; i++) {
+  async function fillChat(count: number, summarizedMessages: number) {
+    for (let i = 0; i < count; i++) {
       await prisma.chatMessage.create({
         data: {
           classroomId,
@@ -80,11 +81,100 @@ describe("tutor memory", () => {
         },
       });
     }
+    await prisma.classroom.update({
+      where: { id: classroomId },
+      data: { summarizedMessages, summary: summarizedMessages ? "Earlier story" : null },
+    });
+  }
+  const summarize = async () => {
+    const res = await POST_SUMMARY(
+      new Request("http://test", { method: "POST", body: '{"mode":"local"}' }),
+      { params: Promise.resolve({ id: classroomId }) }
+    );
+    return { status: res.status, body: await res.json() };
+  };
+  const progress = () =>
+    prisma.classroom.findUniqueOrThrow({
+      where: { id: classroomId },
+      select: { summary: true, summarizedMessages: true },
+    });
+
+  it.each([
+    ["the latest 20, opening with the student", 31, 11, "m12"],
+    ["older ones the summary hasn't reached", 34, 6, "m6"],
+    ["at most 40 when summaries fall behind", 60, 0, "m20"],
+  ])("sends %s", async (_name, count, summarized, first) => {
+    await fillChat(count, summarized);
     ai.mockReturnValue(say("ok"));
     await ask("now");
     const sent = ai.mock.calls[0][0].messages.slice(1).map((m) => m.content);
-    expect(sent[0]).toBe("m12");
-    expect(sent.slice(-2)).toEqual(["m30", "now"]);
+    expect(sent[0]).toBe(first);
+    expect(sent.slice(-2)).toEqual([`m${count - 1}`, "now"]);
+  });
+
+  it("gives the tutor the story", async () => {
+    await fillChat(30, 10);
+    ai.mockReturnValue(say("ok"));
+    await ask("now");
+    expect(ai.mock.calls[0][0].messages[0].content).toContain("Earlier story");
+  });
+
+  it("summarizes only once 10 messages have dropped out", async () => {
+    await fillChat(29, 0);
+    expect((await summarize()).body.summary).toBeNull();
+    expect(ai).not.toHaveBeenCalled();
+  });
+
+  it("condenses the older messages and links the notes", async () => {
+    await fillChat(30, 0);
+    const node = await prisma.node.create({
+      data: { classroomId, title: "Forces [basic]", content: "c" },
+    });
+    ai.mockReturnValue(say("<think>hm</think>- Learned [[N1]], [[N9]] and [[Gravity]]"));
+    const { body } = await summarize();
+    expect(body.summary).toBe(
+      `- Learned [Forces \\[basic\\]](note:${node.id}),  and Gravity`
+    );
+    const prompt = ai.mock.calls[0][0].messages[0].content;
+    expect(prompt).toContain("Student: m0\n");
+    expect(prompt).toContain("Tutor: m9");
+    expect(prompt).not.toContain("m10");
+    expect(await progress()).toEqual({ summary: body.summary, summarizedMessages: 10 });
+
+    // Next round: the AI sees the note as a reference, or by name once deleted
+    await fillChat(10, 10);
+    await prisma.classroom.update({
+      where: { id: classroomId },
+      data: { summary: body.summary },
+    });
+    ai.mockReturnValue(new Response("boom", { status: 500 }));
+    await summarize();
+    expect(ai.mock.calls[1][0].messages[0].content).toContain("- Learned [[N1]],");
+    await prisma.node.delete({ where: { id: node.id } });
+    await summarize();
+    expect(ai.mock.calls[2][0].messages[0].content).toContain("- Learned Forces [basic],");
+  });
+
+  it.each([
+    ["the AI fails", () => new Response("boom", { status: 500 })],
+    ["the summary is cut short", () => say("- Half", { done_reason: "length" })],
+    ["the summary is empty", () => say("")],
+  ])("keeps the old story and retries later when %s", async (_name, reply) => {
+    await fillChat(40, 10);
+    ai.mockImplementation(reply);
+    expect((await summarize()).status).toBe(500);
+    expect(await progress()).toEqual({ summary: "Earlier story", summarizedMessages: 10 });
+    ai.mockReset();
+    ai.mockReturnValue(say("- New"));
+    expect((await summarize()).body.summary).toBe("- New");
+    expect((await progress()).summarizedMessages).toBe(20);
+  });
+
+  it("counts messages once when two tabs summarize together", async () => {
+    await fillChat(30, 0);
+    ai.mockImplementation(() => say("- Story"));
+    await Promise.all([summarize(), summarize()]);
+    expect((await progress()).summarizedMessages).toBe(10);
   });
 
   it("includes the learning goal", async () => {
