@@ -27,7 +27,9 @@ You control the depth. Ask for a surface overview or push the agent to go deep �
 ## Core Features
 
 ### Interactive 2D / 3D Mindmap
-The knowledge graph is rendered as a physics-based force graph using [react-force-graph](https://github.com/vasturiano/react-force-graph). Switch between 2D (canvas) and 3D (WebGL) views in the toolbar. Nodes are color-coded by type and newly created nodes glow to draw attention.
+The knowledge graph is rendered as a physics-based force graph using [react-force-graph](https://github.com/vasturiano/react-force-graph). Switch between 2D (canvas) and 3D (WebGL) views in the toolbar. Newly created nodes glow to draw attention.
+
+By default the map is colored by **what you know**: green (know it well), orange (getting there), red (needs work) and gray (not quizzed yet). A ring shows your score and a yellow dot marks notes due for review. Switch to **Note type** to color by type instead:
 
 | Node Type | Color | Purpose |
 |-----------|-------|---------|
@@ -59,9 +61,10 @@ Rather than loading the entire graph into every prompt, the agent receives only 
 
 ### Node Detail Panel
 Click any node to open a side panel showing the full markdown content. You can:
-- Read the rendered markdown (with tables, code blocks, math, etc.)
-- Edit the content inline
-- See which other nodes it connects to
+- Read the rendered markdown (with tables, highlighted code, math, etc.)
+- Edit the content inline, or delete the note
+- Jump to connected notes, or follow links inside the text
+- See how well you know it and when to review it
 - Trigger quiz generation for that specific node
 
 ### Interactive Quizzes
@@ -72,10 +75,14 @@ Quiz generation follows your selected run mode:
 Each quiz:
 - Presents questions one at a time
 - Shows instant feedback with explanations
-- Tracks score and shows a results screen
+- Saves your first try, which updates the map; trying again is practice
+- Brings back ideas you got wrong last time
+
+### Next Up
+The **Next up** button lists what to do next: weak notes, notes due for review, then notes you haven't been quizzed on. Reviews are spaced further apart as you keep doing well (3 days up to 70). It can also ask the tutor to suggest a new topic.
 
 ### Chat Panel
-A collapsible chat panel sits at the bottom of the screen with quick-prompt shortcuts (e.g. "Explain with examples", "Go deeper", "Quiz me"). The chat context carries the full message history so the agent always knows where the conversation left off.
+Replies appear as they're written, with links to the notes they mention. A collapsible chat panel sits at the bottom of the screen with quick-prompt shortcuts (e.g. "Explain with examples", "Go deeper", "Quiz me"). The chat context carries the full message history so the agent always knows where the conversation left off.
 
 As a chat grows, older messages are condensed into a **Story so far** at the top of the chat. It links to your notes: click one to open it and center the map on it. The tutor reads the same summary.
 
@@ -166,17 +173,23 @@ src/
 │       ├── classrooms/route.ts      # GET / POST classrooms
 │       ├── classrooms/[id]/route.ts # GET / DELETE a classroom
 │       ├── nodes/[id]/route.ts      # GET / PUT / DELETE a node
+│       ├── nodes/[id]/quiz/route.ts # POST — generate a quiz
+│       ├── quizzes/[id]/result/     # POST — save a quiz result
 │       └── edges/route.ts           # DELETE an edge
 ├── components/
 │   ├── MindMap.tsx                  # 2D/3D force graph (dynamic import, SSR off)
 │   ├── NodePanel.tsx                # Right panel: markdown viewer + editor
 │   ├── ChatPanel.tsx                # Bottom panel: chat interface
+│   ├── NextUp.tsx                   # What to review or learn next
+│   ├── Markdown.tsx                 # Text with math, code and note links
 │   └── QuizModal.tsx                # Full-screen quiz overlay
 ├── lib/
 │   ├── agent.ts                     # Agent runtime (Ollama local default + Claude premium)
 │   ├── ai.ts                        # Connections to Ollama and Claude
 │   ├── summary.ts                   # Condenses older chat into "Story so far"
 │   ├── context-builder.ts           # Builds focused node context for each prompt
+│   ├── quiz.ts                      # Creates and grades quizzes
+│   ├── progress.ts                  # How well each note is known, and what's next
 │   ├── auth.ts                      # Sessions and the withUser route guard
 │   └── db.ts                        # Prisma client singleton
 └── types/
@@ -202,6 +215,7 @@ prisma/
 | [react-markdown](https://github.com/remarkjs/react-markdown) | ^9 | Markdown rendering |
 | [remark-gfm](https://github.com/remarkjs/remark-gfm) | ^4 | GitHub Flavored Markdown (tables, strikethrough) |
 | [rehype-highlight](https://github.com/rehypejs/rehype-highlight) | ^7 | Syntax highlighting in code blocks |
+| [remark-math](https://github.com/remarkjs/remark-math) + rehype-katex, [katex](https://katex.org/) | ^6 / ^7 / ^0.16 | Math formulas |
 | [lucide-react](https://lucide.dev/) | ^0.469 | Icon set |
 | [clsx](https://github.com/lukeed/clsx) | ^2 | Conditional class name utility |
 | [uuid](https://github.com/uuidjs/uuid) | ^11 | Unique ID generation |

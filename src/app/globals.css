@@ -20,6 +20,8 @@
 html,
 body {
   height: 100%;
+  /* Leaves out the browser bars on phones */
+  height: 100dvh;
   overflow: hidden;
 }
 
@@ -77,6 +79,8 @@ body {
   padding-left: 1.25rem;
   margin-bottom: 0.75rem;
 }
+.prose-node ul { list-style: disc; }
+.prose-node ol { list-style: decimal; }
 .prose-node li { margin-bottom: 0.25rem; }
 .prose-node code {
   font-family: 'JetBrains Mono', monospace;
@@ -169,4 +173,32 @@ body {
   color: #e6edf3;
   font-weight: 600;
   margin: 0.5rem 0 0.25rem;
+}
+
+.prose-chat a { color: #4f8ef7; text-decoration: underline; }
+.prose-chat table {
+  border-collapse: collapse;
+  margin-bottom: 0.5rem;
+}
+.prose-chat th, .prose-chat td {
+  border: 1px solid #30363d;
+  padding: 0.25rem 0.5rem;
+  text-align: left;
+}
+
+/* Long words, wide tables and formulas must not stretch the page */
+.prose-node, .prose-chat { overflow-wrap: anywhere; }
+.prose-node table, .prose-chat table {
+  display: block;
+  overflow-x: auto;
+}
+.katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25rem 0;
+}
+/* The boxes above set the spacing and background around code */
+pre code.hljs {
+  padding: 0;
+  background: none;
 }

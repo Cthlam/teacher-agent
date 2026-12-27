@@ -93,4 +93,9 @@ model Quiz {
   title       String
   questions   String
   createdAt   DateTime  @default(now())
+  // The student's first run through the quiz; empty until they finish it
+  answers       String?
+  correctCount  Int?
+  questionCount Int?
+  completedAt   DateTime?
 }

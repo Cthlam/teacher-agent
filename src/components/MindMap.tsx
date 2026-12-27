@@ -8,6 +8,10 @@ import React, {
   useMemo,
 } from "react";
 import dynamic from "next/dynamic";
+import clsx from "clsx";
+import { ChevronDown, ChevronUp } from "lucide-react";
+import { LEVEL_COLORS, LEVEL_LABELS } from "./knowledge";
+import { type KnowledgeLevel, type NodeProgress, UNCHECKED } from "@/lib/progress";
 import type { GraphData, GraphNode, GraphLink, NodeType } from "@/types";
 
 // Dynamic imports — use separate sub-packages to avoid bundling the VR
@@ -39,8 +43,17 @@ const NODE_LABELS: Record<NodeType, string> = {
   quiz: "Quiz",
 };
 
+type ColorMode = "knowledge" | "type";
+const COLOR_MODE_KEY = "map-colors";
+const DUE_COLOR = "#ffd700";
+
+/** The map shows its tooltips as HTML */
+const escapeHtml = (text: string) =>
+  text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
 interface MindMapProps {
   graphData: GraphData;
+  progress: Map<string, NodeProgress>;
   selectedNodeId: string | null;
   onNodeClick: (node: GraphNode) => void;
   viewMode: "2d" | "3d";
@@ -51,6 +64,7 @@ interface MindMapProps {
 
 /** The parts of the force-graph ref used here */
 interface GraphHandle {
+  zoomToFit?: (ms: number, padding: number) => void;
   centerAt?: (x: number, y: number, ms: number) => void;
   cameraPosition?: (
     position: { x: number; y: number; z: number },
@@ -59,8 +73,34 @@ interface GraphHandle {
   ) => void;
 }
 
+function LegendRow({
+  color,
+  label,
+  count,
+  small,
+}: {
+  color: string;
+  label: string;
+  count?: number;
+  small?: boolean;
+}) {
+  return (
+    <div className="flex items-center gap-2 text-xs">
+      <div className="w-3 flex justify-center">
+        <div
+          className={clsx("rounded-full", small ? "w-2 h-2" : "w-3 h-3")}
+          style={{ backgroundColor: color }}
+        />
+      </div>
+      <span className="flex-1 text-text-secondary">{label}</span>
+      {count !== undefined && <span className="text-text-primary tabular-nums">{count}</span>}
+    </div>
+  );
+}
+
 export default function MindMap({
   graphData,
+  progress,
   selectedNodeId,
   onNodeClick,
   viewMode,
@@ -71,10 +111,41 @@ export default function MindMap({
   const graphRef = useRef<GraphHandle>(null);
   const [dimensions, setDimensions] = useState({ width: 800, height: 600 });
   const [mounted, setMounted] = useState(false);
+  const [colorMode, setColorMode] = useState<ColorMode>("knowledge");
+  const [legendOpen, setLegendOpen] = useState(true);
+  const ticks = useRef(0);
 
   useEffect(() => {
     setMounted(true);
+    // The legend would cover most of a phone's map
+    setLegendOpen(window.innerWidth >= 768);
+    if (localStorage.getItem(COLOR_MODE_KEY) === "type") setColorMode("type");
   }, []);
+
+  useEffect(() => {
+    ticks.current = 0;
+  }, [viewMode]);
+
+  /** Shows the whole map once, after the notes have spread out a little */
+  const handleTick = useCallback(() => {
+    ticks.current++;
+    if (ticks.current === 40 && graphData.nodes.length > 1) {
+      graphRef.current?.zoomToFit?.(400, 50);
+    }
+  }, [graphData.nodes.length]);
+
+  const changeColorMode = (mode: ColorMode) => {
+    setColorMode(mode);
+    localStorage.setItem(COLOR_MODE_KEY, mode);
+  };
+
+  const colorOf = useCallback(
+    (node: GraphNode) =>
+      colorMode === "knowledge"
+        ? LEVEL_COLORS[(progress.get(node.id) ?? UNCHECKED).level]
+        : (NODE_COLORS[node.nodeType] ?? NODE_COLORS.concept),
+    [colorMode, progress]
+  );
 
   useEffect(() => {
     const el = containerRef.current;
@@ -88,7 +159,8 @@ export default function MindMap({
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+    // The container is replaced once mounted
+  }, [mounted]);
 
   const paintNode2D = useCallback(
     (nodeObj: object, ctx: CanvasRenderingContext2D, globalScale: number) => {
@@ -97,7 +169,7 @@ export default function MindMap({
       const y = node.y ?? 0;
       const isSelected = node.id === selectedNodeId;
       const isNew = newNodeIds.has(node.id);
-      const color = NODE_COLORS[node.nodeType] ?? NODE_COLORS.concept;
+      const color = colorOf(node);
       const size = node.isRoot ? 10 : 7;
 
       // Glow for selected or new nodes
@@ -124,23 +196,58 @@ export default function MindMap({
 
       ctx.shadowBlur = 0;
 
+      // Ring that fills up with the student's score, readable without color
+      const { score, isDue } = progress.get(node.id) ?? UNCHECKED;
+      if (colorMode === "knowledge" && score !== null) {
+        const start = -Math.PI / 2;
+        ctx.beginPath();
+        ctx.arc(x, y, (size + 3) / globalScale, start, start + score * 2 * Math.PI);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2 / globalScale;
+        ctx.stroke();
+      }
+      if (colorMode === "knowledge" && isDue) {
+        ctx.beginPath();
+        ctx.arc(
+          x + (size + 1) / globalScale,
+          y - (size + 1) / globalScale,
+          3.5 / globalScale,
+          0,
+          2 * Math.PI
+        );
+        ctx.fillStyle = DUE_COLOR;
+        ctx.fill();
+        ctx.strokeStyle = "#0d1117";
+        ctx.lineWidth = 1 / globalScale;
+        ctx.stroke();
+      }
+
       // Draw label
-      const fontSize = Math.max(8, 12 / globalScale);
+      const fontSize = 12 / globalScale;
       ctx.font = `${node.isRoot ? "bold " : ""}${fontSize}px Inter, sans-serif`;
       ctx.textAlign = "center";
       ctx.textBaseline = "top";
       ctx.fillStyle = isSelected ? "#ffffff" : "#c9d1d9";
-      ctx.fillText(node.title, x, y + size / globalScale + 2 / globalScale);
+      ctx.fillText(node.title, x, y + (size + 5) / globalScale);
     },
-    [selectedNodeId, newNodeIds]
+    [selectedNodeId, newNodeIds, colorOf, colorMode, progress]
+  );
+
+  // A larger target than the dot itself, so it's easy to hit with a finger
+  const paintTapArea = useCallback(
+    (nodeObj: object, color: string, ctx: CanvasRenderingContext2D, globalScale: number) => {
+      const { x = 0, y = 0 } = nodeObj as GraphNode;
+      ctx.beginPath();
+      ctx.arc(x, y, 16 / globalScale, 0, 2 * Math.PI);
+      ctx.fillStyle = color;
+      ctx.fill();
+    },
+    []
   );
 
   const getNodeColor3D = useCallback(
-    (nodeObj: object) => {
-      const node = nodeObj as GraphNode;
-      return NODE_COLORS[node.nodeType] ?? NODE_COLORS.concept;
-    },
-    []
+    (nodeObj: object) => colorOf(nodeObj as GraphNode),
+    [colorOf]
   );
 
   // Stable graphData to avoid re-renders
@@ -176,6 +283,8 @@ export default function MindMap({
     );
   }
 
+  const levels = graphData.nodes.map((n) => (progress.get(n.id) ?? UNCHECKED).level);
+
   // Using eslint-disable to avoid react-force-graph generic type conflicts
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const commonProps: Record<string, any> = {
@@ -188,29 +297,76 @@ export default function MindMap({
     linkWidth: 1.5,
     linkDirectionalArrowLength: 4,
     linkDirectionalArrowRelPos: 1,
-    linkLabel: (link: GraphLink) => link.label ?? "",
+    linkLabel: (link: GraphLink) => escapeHtml(link.label ?? ""),
+    maxZoom: 6,
+    onEngineTick: handleTick,
     onNodeClick: (node: object) => onNodeClick(node as GraphNode),
     nodeLabel: (node: object) => {
       const n = node as GraphNode;
-      return `${n.title} (${NODE_LABELS[n.nodeType] ?? n.nodeType})`;
+      const { level, isDue } = progress.get(n.id) ?? UNCHECKED;
+      return [
+        `${escapeHtml(n.title)} (${NODE_LABELS[n.nodeType] ?? n.nodeType})`,
+        `${LEVEL_LABELS[level]}${isDue ? ", due for review" : ""}`,
+      ].join("<br>");
     },
   };
 
   return (
     <div ref={containerRef} className="w-full h-full relative overflow-hidden">
       {/* Legend */}
-      <div className="absolute top-3 left-3 z-10 flex flex-col gap-1 bg-bg-secondary/80 backdrop-blur-sm border border-border rounded-lg p-2">
-        {(Object.entries(NODE_LABELS) as [NodeType, string][]).map(
-          ([type, label]) => (
-            <div key={type} className="flex items-center gap-2 text-xs">
-              <div
-                className="w-3 h-3 rounded-full"
-                style={{ backgroundColor: NODE_COLORS[type] }}
+      <div className="absolute top-3 left-3 z-10 flex flex-col gap-1.5 bg-bg-secondary/80 backdrop-blur-sm border border-border rounded-lg p-2">
+        <div className="flex items-center gap-1">
+          <div className="flex items-center gap-0.5 bg-bg-tertiary rounded-md p-0.5" role="group" aria-label="Color the map by">
+            {(["knowledge", "type"] as const).map((mode) => (
+              <button
+                key={mode}
+                onClick={() => changeColorMode(mode)}
+                aria-pressed={colorMode === mode}
+                className={clsx(
+                  "px-2 py-1 md:py-0.5 rounded text-xs transition-colors",
+                  colorMode === mode
+                    ? "bg-bg-secondary text-text-primary"
+                    : "text-text-secondary hover:text-text-primary"
+                )}
+              >
+                {mode === "knowledge" ? "What I know" : "Note type"}
+              </button>
+            ))}
+          </div>
+          <button
+            onClick={() => setLegendOpen((open) => !open)}
+            aria-expanded={legendOpen}
+            title={legendOpen ? "Hide color key" : "Show color key"}
+            className="p-1 text-text-secondary hover:text-text-primary transition-colors"
+          >
+            {legendOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          </button>
+        </div>
+        {legendOpen &&
+          (colorMode === "knowledge" ? (
+            <>
+              {(Object.keys(LEVEL_LABELS) as KnowledgeLevel[]).map((level) => (
+                <LegendRow
+                  key={level}
+                  color={LEVEL_COLORS[level]}
+                  label={LEVEL_LABELS[level]}
+                  count={levels.filter((l) => l === level).length}
+                />
+              ))}
+              <LegendRow
+                color={DUE_COLOR}
+                label="Due for review"
+                count={graphData.nodes.filter((n) => progress.get(n.id)?.isDue).length}
+                small
               />
-              <span className="text-text-secondary">{label}</span>
-            </div>
-          )
-        )}
+            </>
+          ) : (
+            (Object.entries(NODE_LABELS) as [NodeType, string][]).map(
+              ([type, label]) => (
+                <LegendRow key={type} color={NODE_COLORS[type]} label={label} />
+              )
+            )
+          ))}
       </div>
 
       {graphData.nodes.length === 0 && (
@@ -232,6 +388,7 @@ export default function MindMap({
           {...commonProps}
           nodeCanvasObject={paintNode2D}
           nodeCanvasObjectMode={() => "replace"}
+          nodePointerAreaPaint={paintTapArea}
           linkDirectionalParticles={2}
           linkDirectionalParticleSpeed={0.004}
           linkDirectionalParticleColor={() => "#4f8ef7"}

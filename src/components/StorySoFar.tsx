@@ -1,6 +1,5 @@
 import React from "react";
-import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
-import remarkGfm from "remark-gfm";
+import Markdown from "./Markdown";
 import type { KnowledgeNode } from "@/types";
 
 interface StorySoFarProps {
@@ -16,30 +15,9 @@ export default function StorySoFar({
 }: StorySoFarProps) {
   return (
     <div className="prose-chat">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        urlTransform={(url) =>
-          url.startsWith("note:") ? url : defaultUrlTransform(url)
-        }
-        components={{
-          a: ({ href, children }) => {
-            const node = nodes.find((n) => `note:${n.id}` === href);
-            // Deleted notes keep their name but can't be opened
-            if (!node) return <span>{children}</span>;
-            return (
-              <button
-                onClick={() => onOpenNode(node.id)}
-                className="text-accent-blue text-left hover:underline"
-                title="Open this note"
-              >
-                {node.title}
-              </button>
-            );
-          },
-        }}
-      >
+      <Markdown nodes={nodes} onOpenNode={onOpenNode}>
         {summary}
-      </ReactMarkdown>
+      </Markdown>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { withUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { QUIZ_RESULT } from "@/lib/quiz";
 
 export const GET = withUser(async (
   user,
@@ -15,6 +16,7 @@ export const GET = withUser(async (
         nodes: { orderBy: { createdAt: "asc" } },
         edges: true,
         messages: { orderBy: { createdAt: "asc" } },
+        quizzes: QUIZ_RESULT,
       },
     });
 

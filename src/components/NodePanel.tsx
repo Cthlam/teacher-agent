@@ -1,8 +1,6 @@
 "use client";
 
 import React, { useImperativeHandle, useRef, useState, type Ref } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import {
   X,
   Edit3,
@@ -11,7 +9,12 @@ import {
   Link2,
   ChevronRight,
   Tag,
+  Trash2,
+  Loader2,
 } from "lucide-react";
+import Markdown from "./Markdown";
+import { LEVEL_COLORS, LEVEL_LABELS } from "./knowledge";
+import { daysAgo, type NodeProgress } from "@/lib/progress";
 import type { KnowledgeNode, NodeSaveResult, NodeType } from "@/types";
 import clsx from "clsx";
 
@@ -43,7 +46,20 @@ interface NodePanelProps {
   /** Called when the student drops their edits for the newer saved version */
   onUseCurrent: (current: KnowledgeNode) => void;
   onGenerateQuiz: (nodeId: string) => void;
-  connectedNodeTitles: string[];
+  onDelete: (nodeId: string) => Promise<void>;
+  /** All notes, so links in the text can open them */
+  nodes: KnowledgeNode[];
+  onOpenNode: (nodeId: string) => void;
+  connectedNodes: KnowledgeNode[];
+  progress: NodeProgress;
+  isQuizLoading: boolean;
+}
+
+function describeProgress({ lastScore, lastQuizAt, reviewAt, isDue }: NodeProgress) {
+  if (!lastQuizAt || !reviewAt) return "Take a quiz to see how well you know it";
+  const quizzed = `Last quiz ${Math.round(lastScore! * 100)}%, ${daysAgo(lastQuizAt)}`;
+  if (isDue) return `${quizzed}. Time to review`;
+  return `${quizzed}. Review on ${reviewAt.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
 }
 
 export default function NodePanel({
@@ -53,8 +69,15 @@ export default function NodePanel({
   onUpdate,
   onUseCurrent,
   onGenerateQuiz,
-  connectedNodeTitles,
+  onDelete,
+  nodes,
+  onOpenNode,
+  connectedNodes,
+  progress,
+  isQuizLoading,
 }: NodePanelProps) {
+  const [showAllConnected, setShowAllConnected] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editTitle, setEditTitle] = useState(node.title);
   const [editContent, setEditContent] = useState(node.content);
@@ -123,6 +146,16 @@ export default function NodePanel({
 
   useImperativeHandle(ref, () => ({ saveIfEditing }));
 
+  const handleDelete = async () => {
+    if (!confirm(`Delete "${node.title}" and its links? This cannot be undone.`)) return;
+    setIsDeleting(true);
+    try {
+      await onDelete(node.id);
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
   const handleUseCurrent = () => {
     if (!conflict) return;
     onUseCurrent(conflict);
@@ -130,7 +163,7 @@ export default function NodePanel({
   };
 
   return (
-    <div className="flex flex-col h-full bg-bg-secondary border-l border-border animate-fade-in">
+    <div className="flex flex-col h-full bg-bg-secondary md:border-l border-border animate-fade-in">
       {/* Header */}
       <div
         className="flex items-start justify-between p-4 border-b border-border"
@@ -139,7 +172,7 @@ export default function NodePanel({
         <div className="flex-1 min-w-0 mr-2">
           {isEditing ? (
             <input
-              className="w-full bg-bg-tertiary border border-border rounded px-2 py-1 text-text-primary font-semibold text-sm focus:outline-none focus:border-accent-blue"
+              className="w-full bg-bg-tertiary border border-border rounded px-2 py-1 text-text-primary font-semibold text-base md:text-sm focus:outline-none focus:border-accent-blue"
               value={editTitle}
               disabled={isSaving}
               onChange={(e) => setEditTitle(e.target.value)}
@@ -190,11 +223,12 @@ export default function NodePanel({
                 <Edit3 size={14} />
               </button>
               <button
-                onClick={() => onGenerateQuiz(node.id)}
-                className="p-1.5 rounded hover:bg-bg-tertiary text-text-secondary hover:text-accent-cyan transition-colors"
-                title="Generate quiz"
+                onClick={handleDelete}
+                disabled={isDeleting}
+                className="p-1.5 rounded hover:bg-bg-tertiary text-text-secondary hover:text-accent-red disabled:opacity-40 transition-colors"
+                title="Delete note"
               >
-                <Brain size={14} />
+                <Trash2 size={14} />
               </button>
               <button
                 onClick={onClose}
@@ -232,9 +266,7 @@ export default function NodePanel({
             </summary>
             <div className="mt-2 max-h-48 overflow-y-auto border border-border rounded p-2 prose-node">
               <p className="font-semibold">{conflict.title}</p>
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                {conflict.content}
-              </ReactMarkdown>
+              <Markdown>{conflict.content}</Markdown>
             </div>
           </details>
           <div className="flex gap-2">
@@ -260,10 +292,10 @@ export default function NodePanel({
       )}
 
       {/* Content */}
-      <div className="flex-1 overflow-y-auto">
+      <div className="flex-1 min-h-0 overflow-y-auto">
         {isEditing ? (
           <textarea
-            className="w-full h-full bg-bg-secondary text-text-primary text-sm font-mono p-4 resize-none focus:outline-none"
+            className="w-full h-full bg-bg-secondary text-text-primary text-base md:text-sm font-mono p-4 resize-none focus:outline-none"
             value={editContent}
             disabled={isSaving}
             onChange={(e) => setEditContent(e.target.value)}
@@ -271,36 +303,41 @@ export default function NodePanel({
           />
         ) : (
           <div className="p-4 prose-node">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>
+            <Markdown nodes={nodes} onOpenNode={onOpenNode}>
               {node.content}
-            </ReactMarkdown>
+            </Markdown>
           </div>
         )}
       </div>
 
       {/* Connected nodes */}
-      {connectedNodeTitles.length > 0 && !isEditing && (
-        <div className="border-t border-border p-3">
+      {connectedNodes.length > 0 && !isEditing && (
+        <div className="border-t border-border p-3 max-h-40 overflow-y-auto shrink-0">
           <div className="flex items-center gap-1.5 mb-2">
             <Link2 size={12} className="text-text-secondary" />
             <span className="text-xs text-text-secondary font-medium">
-              Connected ({connectedNodeTitles.length})
+              Connected ({connectedNodes.length})
             </span>
           </div>
           <div className="flex flex-col gap-1">
-            {connectedNodeTitles.slice(0, 5).map((title, i) => (
-              <div
-                key={i}
-                className="flex items-center gap-1 text-xs text-text-muted"
+            {(showAllConnected ? connectedNodes : connectedNodes.slice(0, 5)).map((n) => (
+              <button
+                key={n.id}
+                onClick={() => onOpenNode(n.id)}
+                title="Open this note"
+                className="flex items-center gap-1 text-xs text-text-secondary hover:text-accent-blue text-left py-0.5 transition-colors"
               >
-                <ChevronRight size={10} />
-                <span className="truncate">{title}</span>
-              </div>
+                <ChevronRight size={10} className="shrink-0" />
+                <span className="truncate">{n.title}</span>
+              </button>
             ))}
-            {connectedNodeTitles.length > 5 && (
-              <span className="text-xs text-text-muted ml-3">
-                +{connectedNodeTitles.length - 5} more
-              </span>
+            {connectedNodes.length > 5 && !showAllConnected && (
+              <button
+                onClick={() => setShowAllConnected(true)}
+                className="text-xs text-text-secondary hover:text-text-primary ml-3 text-left"
+              >
+                +{connectedNodes.length - 5} more
+              </button>
             )}
           </div>
         </div>
@@ -308,16 +345,32 @@ export default function NodePanel({
 
       {/* Quick action */}
       {!isEditing && (
-        <div className="border-t border-border p-3">
+        <div className="border-t border-border p-3 shrink-0">
+          <div className="flex items-start gap-2 mb-2 text-xs">
+            <span
+              className="w-2 h-2 rounded-full mt-1 shrink-0"
+              style={{ backgroundColor: LEVEL_COLORS[progress.level] }}
+            />
+            <p className="text-text-secondary">
+              <span className="text-text-primary">{LEVEL_LABELS[progress.level]}</span>
+              <br />
+              {describeProgress(progress)}
+            </p>
+          </div>
           <button
             onClick={() => onGenerateQuiz(node.id)}
+            disabled={isQuizLoading}
             className={clsx(
               "w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-medium transition-colors",
-              "bg-accent-cyan/10 text-accent-cyan hover:bg-accent-cyan/20 border border-accent-cyan/30"
+              "bg-accent-cyan/10 text-accent-cyan hover:bg-accent-cyan/20 border border-accent-cyan/30 disabled:opacity-50"
             )}
           >
-            <Brain size={13} />
-            Generate Quiz for this Node
+            {isQuizLoading ? (
+              <Loader2 size={13} className="animate-spin" />
+            ) : (
+              <Brain size={13} />
+            )}
+            {isQuizLoading ? "Preparing your quiz..." : "Quiz me on this note"}
           </button>
         </div>
       )}

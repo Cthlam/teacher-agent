@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { withUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { trackProgress } from "@/lib/progress";
+import { QUIZ_RESULT } from "@/lib/quiz";
+import type { QuizResult } from "@/types";
 
 export const GET = withUser(async (user) => {
   try {
@@ -9,9 +12,22 @@ export const GET = withUser(async (user) => {
       orderBy: { updatedAt: "desc" },
       include: {
         _count: { select: { nodes: true, messages: true } },
+        nodes: { select: { id: true } },
+        quizzes: QUIZ_RESULT,
       },
     });
-    return NextResponse.json(classrooms);
+    return NextResponse.json(
+      classrooms.map(({ nodes, quizzes, ...classroom }) => {
+        const progress = [
+          ...trackProgress(nodes, quizzes as unknown as QuizResult[]).values(),
+        ];
+        return {
+          ...classroom,
+          knownNodes: progress.filter((p) => p.level === "known").length,
+          dueNodes: progress.filter((p) => p.isDue).length,
+        };
+      })
+    );
   } catch (error) {
     console.error("GET /api/classrooms error:", error);
     return NextResponse.json({ error: "Failed to fetch classrooms" }, { status: 500 });

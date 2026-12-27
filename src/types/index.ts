@@ -41,6 +41,8 @@ export interface Classroom {
   updatedAt: string;
   nodes: KnowledgeNode[];
   edges: KnowledgeEdge[];
+  /** Finished quizzes, oldest first */
+  quizzes: QuizResult[];
 }
 
 export interface ChatMessage {
@@ -65,6 +67,15 @@ export interface Quiz {
   title: string;
   questions: QuizQuestion[];
   createdAt: string;
+}
+
+/** The saved outcome of a finished quiz */
+export interface QuizResult {
+  id: string;
+  nodeId: string | null;
+  correctCount: number;
+  questionCount: number;
+  completedAt: string;
 }
 
 // Graph visualization types
@@ -121,6 +132,14 @@ export interface AgentResponse {
   /** Set when the agent failed partway but its finished work was kept */
   error?: AgentErrorInfo;
 }
+
+/** What /api/agent streams back, one JSON object per line */
+export type AgentEvent =
+  | { type: "text"; text: string }
+  /** What the tutor is doing, e.g. "Adding a note" */
+  | { type: "activity"; label: string }
+  | ({ type: "done" } & AgentResponse)
+  | ({ type: "error" } & AgentErrorInfo);
 
 export interface AgentRequest {
   classroomId: string;

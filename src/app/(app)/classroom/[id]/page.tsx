@@ -4,6 +4,7 @@ import React, {
   useState,
   useEffect,
   useCallback,
+  useMemo,
   useRef,
   use,
 } from "react";
@@ -20,23 +21,29 @@ import {
   ChevronUp,
   AlertCircle,
   X,
+  Lightbulb,
 } from "lucide-react";
 import clsx from "clsx";
 import NodePanel, { type NodePanelHandle } from "@/components/NodePanel";
-import ChatPanel from "@/components/ChatPanel";
+import ChatPanel, { type LiveReply } from "@/components/ChatPanel";
+import NextUp from "@/components/NextUp";
 import QuizModal from "@/components/QuizModal";
+import { buildGraphData } from "@/lib/graph";
+import { readJsonLines } from "@/lib/json-lines";
+import { suggestNext, trackProgress, UNCHECKED } from "@/lib/progress";
 import type {
   AgentErrorInfo,
+  AgentEvent,
   AgentMode,
   Classroom,
   GraphData,
   GraphNode,
   KnowledgeNode,
-  KnowledgeEdge,
   ChatMessage,
   AgentResponse,
   NodeSaveResult,
   Quiz,
+  QuizResult,
 } from "@/types";
 
 // Dynamic import for MindMap (uses browser APIs)
@@ -56,29 +63,15 @@ class AgentRequestError extends Error {
   }
 }
 
-function buildGraphData(
-  nodes: KnowledgeNode[],
-  edges: KnowledgeEdge[]
-): GraphData {
-  return {
-    nodes: nodes.map((n) => ({
-      id: n.id,
-      title: n.title,
-      nodeType: n.nodeType as GraphNode["nodeType"],
-      content: n.content,
-      isRoot: n.isRoot,
-      x: n.posX || undefined,
-      y: n.posY || undefined,
-      z: n.posZ || undefined,
-    })),
-    links: edges.map((e) => ({
-      id: e.id,
-      source: e.sourceId,
-      target: e.targetId,
-      label: e.label,
-    })),
-  };
+async function requestError(res: Response, fallback: string) {
+  const data = await res.json().catch(() => null);
+  return new AgentRequestError({
+    message: data?.error || fallback,
+    details: data?.details,
+  });
 }
+
+const NO_REPLY: LiveReply = { text: "", activity: null };
 
 export default function ClassroomPage({
   params,
@@ -98,7 +91,10 @@ export default function ClassroomPage({
   const [viewMode, setViewMode] = useState<"2d" | "3d">("2d");
   const [newNodeIds, setNewNodeIds] = useState<Set<string>>(new Set());
   const [chatCollapsed, setChatCollapsed] = useState(false);
-  const [nodePanelVisible, setNodePanelVisible] = useState(false);
+  const [liveReply, setLiveReply] = useState<LiveReply>(NO_REPLY);
+  /** The note a quiz is being prepared for */
+  const [quizNodeId, setQuizNodeId] = useState<string | null>(null);
+  const [nextUpOpen, setNextUpOpen] = useState(false);
   const [agentError, setAgentError] = useState<AgentErrorInfo | null>(null);
   const [pageLoading, setPageLoading] = useState(true);
   const [agentMode, setAgentMode] = useState<AgentMode>("local");
@@ -112,7 +108,6 @@ export default function ClassroomPage({
 
   const applyClassroom = (data: Classroom & { messages: ChatMessage[] }) => {
     setClassroom(data);
-    setGraphData(buildGraphData(data.nodes, data.edges));
     setChatMessages(data.messages);
   };
 
@@ -152,7 +147,6 @@ export default function ClassroomPage({
       if (nodeId === selectedNodeId) return true;
       if (!(await canLeaveNode())) return false;
       setSelectedNodeId(nodeId);
-      setNodePanelVisible(true);
       return true;
     },
     [selectedNodeId]
@@ -163,14 +157,16 @@ export default function ClassroomPage({
     [selectNode]
   );
 
-  /** Opens a note from the story and shows where it sits on the map */
-  const handleOpenNode = async (nodeId: string) => {
-    if (await selectNode(nodeId)) setMapFocus({ nodeId });
-  };
+  /** Opens a note from a link or list and shows where it sits on the map */
+  const handleOpenNode = useCallback(
+    async (nodeId: string) => {
+      if (await selectNode(nodeId)) setMapFocus({ nodeId });
+    },
+    [selectNode]
+  );
 
   const handleCloseNodePanel = useCallback(async () => {
     if (!(await canLeaveNode())) return;
-    setNodePanelVisible(false);
     setSelectedNodeId(null);
   }, []);
 
@@ -180,19 +176,34 @@ export default function ClassroomPage({
 
   const selectedNode = classroom?.nodes.find((n) => n.id === selectedNodeId);
 
-  const connectedNodeTitles = selectedNode
-    ? classroom!.edges
-        .filter(
-          (e) =>
-            e.sourceId === selectedNodeId || e.targetId === selectedNodeId
-        )
-        .map((e) => {
-          const otherId =
-            e.sourceId === selectedNodeId ? e.targetId : e.sourceId;
-          return classroom!.nodes.find((n) => n.id === otherId)?.title ?? "";
-        })
-        .filter(Boolean)
-    : [];
+  const nodes = classroom?.nodes;
+  const edges = classroom?.edges;
+  const quizzes = classroom?.quizzes;
+
+  useEffect(() => {
+    if (nodes && edges) setGraphData((prev) => buildGraphData(nodes, edges, prev));
+  }, [nodes, edges]);
+
+  const progress = useMemo(
+    () => trackProgress(nodes ?? [], quizzes ?? []),
+    [nodes, quizzes]
+  );
+  const suggestions = useMemo(
+    () => suggestNext(nodes ?? [], edges ?? [], progress),
+    [nodes, edges, progress]
+  );
+  const dueCount = suggestions.filter((s) => s.kind === "review").length;
+
+  const connectedIds = new Set(
+    (edges ?? []).flatMap((e) =>
+      e.sourceId === selectedNodeId
+        ? [e.targetId]
+        : e.targetId === selectedNodeId
+          ? [e.sourceId]
+          : []
+    )
+  );
+  const connectedNodes = (nodes ?? []).filter((n) => connectedIds.has(n.id));
 
   const applyNode = (updated: KnowledgeNode) => {
     setClassroom((prev) =>
@@ -205,14 +216,29 @@ export default function ClassroomPage({
           }
         : prev
     );
-    setGraphData((prev) => ({
-      ...prev,
-      nodes: prev.nodes.map((n) =>
-        n.id === updated.id
-          ? { ...n, title: updated.title, content: updated.content }
-          : n
-      ),
-    }));
+  };
+
+  const handleDeleteNode = async (nodeId: string) => {
+    const res = await fetch(`/api/nodes/${nodeId}`, { method: "DELETE" }).catch(
+      () => null
+    );
+    // 404 means it's already gone
+    if (!res?.ok && res?.status !== 404) {
+      setAgentError({ message: "The note couldn't be deleted. Please try again." });
+      return;
+    }
+    setClassroom((prev) =>
+      prev
+        ? {
+            ...prev,
+            nodes: prev.nodes.filter((n) => n.id !== nodeId),
+            edges: prev.edges.filter(
+              (e) => e.sourceId !== nodeId && e.targetId !== nodeId
+            ),
+          }
+        : prev
+    );
+    setSelectedNodeId((current) => (current === nodeId ? null : current));
   };
 
   const handleNodeUpdate = async (
@@ -267,14 +293,23 @@ export default function ClassroomPage({
         mode: agentMode,
       }),
     });
-    const data = await res.json().catch(() => null);
-    if (!res.ok || !data?.graphUpdates) {
-      throw new AgentRequestError({
-        message: data?.error || "The tutor couldn't respond. Please try again.",
-        details: data?.details,
-      });
+    if (!res.ok) throw await requestError(res, "The tutor couldn't respond. Please try again.");
+
+    for await (const event of readJsonLines<AgentEvent>(res)) {
+      if (event.type === "text") {
+        setLiveReply((prev) => ({ text: prev.text + event.text, activity: null }));
+      } else if (event.type === "activity") {
+        setLiveReply((prev) => ({ ...prev, activity: event.label }));
+      } else if (event.type === "error") {
+        throw new AgentRequestError(event);
+      } else {
+        return event;
+      }
     }
-    return data;
+    throw new AgentRequestError({
+      message:
+        "The connection was lost before the reply was finished. Reload the page to see what was saved.",
+    });
   };
 
   /** Runs after a reply, so a slow or failed summary never holds up the chat */
@@ -307,31 +342,50 @@ export default function ClassroomPage({
   };
 
   const handleGenerateQuiz = async (nodeId: string) => {
-    if (isAgentLoading) return;
-    setIsAgentLoading(true);
+    if (quizNodeId) return;
+    setQuizNodeId(nodeId);
     setAgentError(null);
     try {
-      const data = await requestAgent(
-        `Generate a quiz for the node with ID: ${nodeId}. Use the generate_quiz tool.`,
-        nodeId
-      );
-
-      if (data.graphUpdates.generatedQuiz) {
-        setActiveQuiz(data.graphUpdates.generatedQuiz);
-      } else {
-        setAgentError(
-          data.error ?? {
-            message: "The tutor couldn't create a quiz. Please try again.",
-          }
-        );
+      const res = await fetch(`/api/nodes/${nodeId}/quiz`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: agentMode }),
+      });
+      if (!res.ok) {
+        throw await requestError(res, "The quiz couldn't be created. Please try again.");
       }
-
-      await refreshClassroom();
-      void updateSummary();
+      setActiveQuiz(await res.json());
     } catch (err) {
       handleAgentError(err);
     } finally {
-      setIsAgentLoading(false);
+      setQuizNodeId(null);
+    }
+  };
+
+  const handleQuizFinish = async (
+    quizId: string,
+    answers: number[]
+  ): Promise<boolean> => {
+    try {
+      const res = await fetch(`/api/quizzes/${quizId}/result`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ answers }),
+      });
+      if (!res.ok) throw new Error(`Saving the quiz failed: ${res.status}`);
+      const result: QuizResult = await res.json();
+      setClassroom((prev) =>
+        prev
+          ? {
+              ...prev,
+              quizzes: [...prev.quizzes.filter((q) => q.id !== result.id), result],
+            }
+          : prev
+      );
+      return true;
+    } catch (err) {
+      console.error(err);
+      return false;
     }
   };
 
@@ -347,6 +401,7 @@ export default function ClassroomPage({
     setChatMessages((prev) => [...prev, optimisticMsg]);
     setIsAgentLoading(true);
     setLastResponse(null);
+    setLiveReply(NO_REPLY);
     setAgentError(null);
 
     try {
@@ -405,6 +460,14 @@ export default function ClassroomPage({
     handleSendMessage(fullPrompt);
   };
 
+  const handleSuggestTopic = () => {
+    setNextUpOpen(false);
+    setChatCollapsed(false);
+    void handleSendMessage(
+      "What should I learn next? Suggest a few new topics that fit my learning goal and build on what I already know. Don't add notes yet, let me choose first."
+    );
+  };
+
   if (pageLoading) {
     return (
       <div className="h-full flex items-center justify-center bg-bg">
@@ -418,41 +481,57 @@ export default function ClassroomPage({
 
   if (!classroom) return null;
 
-  const chatHeight = chatCollapsed ? "40px" : "280px";
-  const rightPanelOpen = nodePanelVisible && selectedNode;
-
   return (
     <div className="h-full flex flex-col bg-bg overflow-hidden">
       {/* Top bar */}
-      <header className="h-10 shrink-0 border-b border-border flex items-center gap-3 px-3 bg-bg-secondary">
+      <header className="h-12 md:h-10 shrink-0 border-b border-border flex items-center gap-2 md:gap-3 px-2 md:px-3 bg-bg-secondary">
         <button
           onClick={handleBack}
           title="Back to classrooms"
-          className="p-1.5 rounded hover:bg-bg-tertiary text-text-secondary hover:text-text-primary transition-colors"
+          className="p-2 md:p-1.5 rounded hover:bg-bg-tertiary text-text-secondary hover:text-text-primary transition-colors"
         >
           <ArrowLeft size={14} />
         </button>
 
-        <div className="h-4 w-px bg-border" />
-
-        <BookOpen size={14} className="text-text-muted" />
-        <span className="text-text-secondary text-xs">{classroom.subject}</span>
-        <span className="text-border text-xs">/</span>
-        <span className="text-text-primary text-xs font-medium truncate max-w-[200px]">
+        <div className="hidden md:flex items-center gap-3 shrink-0">
+          <div className="h-4 w-px bg-border" />
+          <BookOpen size={14} className="text-text-muted" />
+          <span className="text-text-secondary text-xs">{classroom.subject}</span>
+          <span className="text-border text-xs">/</span>
+        </div>
+        <span className="text-text-primary text-xs font-medium truncate min-w-0 md:max-w-[200px]">
           {classroom.title}
         </span>
 
         <div className="flex-1" />
 
         {/* Node count */}
-        <span className="text-text-muted text-xs">
-          {graphData.nodes.length} nodes
+        <span className="hidden md:inline text-text-muted text-xs">
+          {classroom.nodes.length} nodes
         </span>
 
-        <div className="h-4 w-px bg-border" />
+        <button
+          onClick={() => setNextUpOpen((open) => !open)}
+          aria-expanded={nextUpOpen}
+          title="What to review or learn next"
+          className="shrink-0 flex items-center gap-1.5 px-2 py-1.5 md:py-1 rounded-md text-xs text-text-secondary hover:text-text-primary hover:bg-bg-tertiary transition-colors"
+        >
+          <Lightbulb size={13} />
+          <span className="hidden sm:inline">Next up</span>
+          {dueCount > 0 && (
+            <span
+              className="min-w-4 px-1 rounded-full bg-accent-orange text-bg text-[10px] leading-4 font-semibold text-center"
+              title={`${dueCount} due for review`}
+            >
+              {dueCount}
+            </span>
+          )}
+        </button>
+
+        <div className="hidden md:block h-4 w-px bg-border" />
 
         {/* View mode toggle */}
-        <div className="flex items-center gap-0.5 bg-bg-tertiary rounded-md p-0.5">
+        <div className="shrink-0 flex items-center gap-0.5 bg-bg-tertiary rounded-md p-0.5">
           <button
             onClick={() => setViewMode("2d")}
             className={clsx(
@@ -478,9 +557,9 @@ export default function ClassroomPage({
           </button>
         </div>
 
-        <div className="h-4 w-px bg-border" />
+        <div className="hidden md:block h-4 w-px bg-border" />
 
-        <div className="flex items-center gap-0.5 bg-bg-tertiary rounded-md p-0.5">
+        <div className="shrink-0 flex items-center gap-0.5 bg-bg-tertiary rounded-md p-0.5">
           <button
             onClick={() => setAgentMode("local")}
             className={clsx(
@@ -508,7 +587,7 @@ export default function ClassroomPage({
         </div>
 
         <button
-          className="p-1.5 rounded hover:bg-bg-tertiary text-text-muted hover:text-text-secondary transition-colors"
+          className="hidden md:block p-1.5 rounded hover:bg-bg-tertiary text-text-muted hover:text-text-secondary transition-colors"
           title="Toggle fullscreen"
           onClick={() => document.documentElement.requestFullscreen?.()}
         >
@@ -516,25 +595,40 @@ export default function ClassroomPage({
         </button>
       </header>
 
-      {/* Main area */}
-      <div className="flex-1 flex overflow-hidden min-h-0">
-        {/* Left: Mindmap */}
-        <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-          {/* Graph area */}
-          <div
-            className="flex-1 relative overflow-hidden"
-            style={{ minHeight: 0 }}
-          >
-            <MindMap
-              graphData={graphData}
-              selectedNodeId={selectedNodeId}
-              onNodeClick={handleNodeClick}
-              viewMode={viewMode}
-              newNodeIds={newNodeIds}
-              focus={mapFocus}
+      {/* Main area: on phones the note covers the map, on wider screens it sits beside it */}
+      <div className="flex-1 min-h-0 grid grid-rows-[minmax(0,1fr)_auto] grid-cols-[minmax(0,1fr)] md:grid-cols-[minmax(0,1fr)_auto]">
+        {/* Mindmap */}
+        <div className="col-start-1 row-start-1 relative overflow-hidden">
+          <MindMap
+            graphData={graphData}
+            progress={progress}
+            selectedNodeId={selectedNodeId}
+            onNodeClick={handleNodeClick}
+            viewMode={viewMode}
+            newNodeIds={newNodeIds}
+            focus={mapFocus}
+          />
+        </div>
+
+        {/* Suggestions; above the note on phones */}
+        {nextUpOpen && (
+          <div className="col-start-1 row-start-1 relative z-30 pointer-events-none [&>*]:pointer-events-auto">
+            <NextUp
+              suggestions={suggestions}
+              quizNodeId={quizNodeId}
+              isBusy={isAgentLoading || !!quizNodeId}
+              onOpenNode={(nodeId) => {
+                if (window.innerWidth < 768) setNextUpOpen(false);
+                void handleOpenNode(nodeId);
+              }}
+              onQuiz={handleGenerateQuiz}
+              onSuggestTopic={handleSuggestTopic}
+              onClose={() => setNextUpOpen(false)}
             />
           </div>
+        )}
 
+        <div className="col-start-1 row-start-2 min-w-0">
           {/* Agent error */}
           {agentError && (
             <div
@@ -563,12 +657,14 @@ export default function ClassroomPage({
 
           {/* Chat panel (collapsible) */}
           <div
-            className="shrink-0 border-t border-border flex flex-col transition-all duration-300 overflow-hidden"
-            style={{ height: chatHeight }}
+            className={clsx(
+              "border-t border-border flex flex-col transition-all duration-300 overflow-hidden",
+              chatCollapsed ? "h-10" : "h-[55dvh] md:h-[280px]"
+            )}
           >
             {/* Chat toggle bar */}
             <div
-              className="h-10 flex items-center justify-between px-3 cursor-pointer hover:bg-bg-secondary/50 transition-colors"
+              className="h-10 shrink-0 flex items-center justify-between px-3 cursor-pointer hover:bg-bg-secondary/50 transition-colors"
               onClick={() => setChatCollapsed((c) => !c)}
             >
               <div className="flex items-center gap-2">
@@ -600,6 +696,7 @@ export default function ClassroomPage({
                   onOpenNode={handleOpenNode}
                   messages={chatMessages}
                   isLoading={isAgentLoading}
+                  liveReply={liveReply}
                   activeNodeTitle={selectedNode?.title}
                   lastResponse={lastResponse}
                   onSend={handleSendMessage}
@@ -610,9 +707,9 @@ export default function ClassroomPage({
           </div>
         </div>
 
-        {/* Right: Node detail panel */}
-        {rightPanelOpen && selectedNode && (
-          <div className="w-72 shrink-0 overflow-hidden flex flex-col">
+        {/* Note */}
+        {selectedNode && (
+          <div className="col-start-1 row-start-1 z-20 min-h-0 overflow-hidden flex flex-col md:col-start-2 md:row-span-2 md:w-80">
             <NodePanel
               key={selectedNode.id}
               ref={nodePanelRef}
@@ -621,7 +718,12 @@ export default function ClassroomPage({
               onUpdate={handleNodeUpdate}
               onUseCurrent={applyNode}
               onGenerateQuiz={handleGenerateQuiz}
-              connectedNodeTitles={connectedNodeTitles}
+              onDelete={handleDeleteNode}
+              nodes={classroom.nodes}
+              onOpenNode={handleOpenNode}
+              connectedNodes={connectedNodes}
+              progress={progress.get(selectedNode.id) ?? UNCHECKED}
+              isQuizLoading={quizNodeId === selectedNode.id}
             />
           </div>
         )}
@@ -629,7 +731,12 @@ export default function ClassroomPage({
 
       {/* Quiz modal */}
       {activeQuiz && (
-        <QuizModal quiz={activeQuiz} onClose={() => setActiveQuiz(null)} />
+        <QuizModal
+          key={activeQuiz.id}
+          quiz={activeQuiz}
+          onFinish={(answers) => handleQuizFinish(activeQuiz.id, answers)}
+          onClose={() => setActiveQuiz(null)}
+        />
       )}
     </div>
   );

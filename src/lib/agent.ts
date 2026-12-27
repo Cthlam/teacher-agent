@@ -3,22 +3,24 @@ import { prisma } from "./db";
 import {
   anthropicClient,
   CLAUDE_AGENT_MODEL,
-  completeText,
   OLLAMA_AGENT_MODEL,
-  postOllamaChat,
+  type OllamaToolCall,
   requireClaudeKey,
+  streamOllamaChat,
 } from "./ai";
 import { AgentError, toAgentErrorInfo } from "./agent-error";
 import { buildClassroomContext, formatContextForPrompt } from "./context-builder";
+import { generateQuiz } from "./quiz";
+import { ReplyWriter } from "./reply-writer";
 import { RECENT_MESSAGES } from "./summary";
 import type {
   AgentErrorInfo,
+  AgentEvent,
   AgentMode,
   AgentResponse,
   KnowledgeNode,
   KnowledgeEdge,
   Quiz,
-  QuizQuestion,
 } from "@/types";
 
 interface AgentTool {
@@ -194,38 +196,7 @@ interface ToolExecutionState {
   classroomId: string;
   /** Filled in as tools run, so finished work survives a later failure */
   updates: AgentResponse["graphUpdates"];
-}
-
-interface AgentLoopResult {
-  text: string;
-  /** True if the AI hit its step or length limit before finishing */
-  cutOff: boolean;
-}
-
-function buildQuizPrompt(
-  title: string,
-  content: string,
-  numQuestions: number,
-  difficulty: string
-): string {
-  return `Generate a ${difficulty} multiple-choice quiz with ${Math.min(numQuestions, 10)} questions about the following content.
-
-Return ONLY valid JSON (no markdown, no code blocks) in this exact format:
-{
-  "title": "Quiz title",
-  "questions": [
-    {
-      "question": "Question text?",
-      "options": ["Option A", "Option B", "Option C", "Option D"],
-      "correctIndex": 0,
-      "explanation": "Why this is correct"
-    }
-  ]
-}
-
-Content to quiz about:
-Title: ${title}
-${content}`;
+  reply: ReplyWriter;
 }
 
 async function executeToolCall(
@@ -384,43 +355,38 @@ async function executeToolCall(
       const node = await findNode(node_id);
       if (!node) return { result: `Node ${node_id} not found` };
 
-      const { text: rawText } = await completeText(
-        buildQuizPrompt(node.title, node.content, num_questions, difficulty),
-        mode,
-        { json: true }
-      );
-
-      let quizData: { title: string; questions: QuizQuestion[] };
+      let quiz: Quiz;
       try {
-        quizData = JSON.parse(rawText);
-      } catch {
+        quiz = await generateQuiz(node, mode, { count: num_questions, difficulty });
+      } catch (error) {
+        // Let the tutor finish its reply, and explain, without the quiz
+        console.error("Quiz failed:", error);
         return { result: "Failed to generate quiz" };
       }
-      if (!Array.isArray(quizData?.questions) || quizData.questions.length === 0) {
-        return { result: "Failed to generate quiz" };
-      }
-
-      const quiz = await prisma.quiz.create({
-        data: {
-          classroomId,
-          nodeId: node_id,
-          title: quizData.title,
-          questions: JSON.stringify(quizData.questions),
-        },
-      });
-
       return {
-        result: `Generated quiz "${quizData.title}" with ${quizData.questions.length} questions`,
-        generatedQuiz: {
-          ...quiz,
-          questions: quizData.questions,
-          createdAt: quiz.createdAt.toISOString(),
-        } as Quiz,
+        result: `Generated quiz "${quiz.title}" with ${quiz.questions.length} questions. It opens for the student by itself; don't repeat the questions.`,
+        generatedQuiz: quiz,
       };
     }
 
     default:
       return { result: `Unknown tool: ${toolName}` };
+  }
+}
+
+/** Tells the student what the tutor is doing. The input is missing while it's being written. */
+function describeTool(toolName: string, input?: ToolInput): string {
+  switch (toolName) {
+    case "create_node":
+      return input?.title ? `Adding "${input.title}"` : "Writing a note";
+    case "update_node":
+      return "Updating a note";
+    case "create_edge":
+      return "Linking notes";
+    case "generate_quiz":
+      return "Preparing a quiz";
+    default:
+      return "Looking through your notes";
   }
 }
 
@@ -430,6 +396,7 @@ async function runTool(
   toolInput: ToolInput,
   state: ToolExecutionState
 ): Promise<string> {
+  state.reply.activity(describeTool(toolName, toolInput));
   const outcome = await executeToolCall(toolName, toolInput, state);
   const { updates } = state;
   if (outcome.createdNode) updates.createdNodes.push(outcome.createdNode);
@@ -451,7 +418,7 @@ const SYSTEM_PROMPT = `You are an expert AI tutor helping a student learn deeply
 ## Mindmap Strategy
 - **Always create nodes** when introducing a new concept, not just answering in chat
 - Make nodes **self-contained** — they should be useful standalone references
-- Use rich markdown: headers, bullet lists, code blocks, LaTeX math ($$...$$), tables
+- Use rich markdown: headers, bullet lists, code blocks with a language tag, LaTeX math ($...$ inline, $$...$$ on its own line), tables
 - Link nodes meaningfully: "is a type of", "requires understanding of", "leads to", "is an example of"
 - Build the graph organically — don't create too many nodes at once, focus on what's most relevant
 
@@ -463,6 +430,12 @@ const SYSTEM_PROMPT = `You are an expert AI tutor helping a student learn deeply
 - **deep_dive**: Advanced exploration of a subtopic
 - **summary**: Overview/recap of multiple concepts
 
+## Linking to Notes
+When you mention a node in chat, link it as [Title](note:ID) with its real ID, so the student can open it with a click. Never show a bare ID.
+
+## The Student's Progress
+Nodes the student has been quizzed on show how well they know them. Build on what they know, slow down where they're weak, and go over what they got wrong. When asked what to do next, suggest notes due for review before new topics.
+
 ## Context
 The classroom context below shows what's already in the knowledge graph. Reference existing nodes by their IDs rather than duplicating content.`;
 
@@ -470,39 +443,26 @@ const MAX_ITERATIONS = 10;
 /** Limits the chat sent to the AI if summaries have fallen behind */
 const MAX_HISTORY = 40;
 
-interface ClaudeAgentContentBlock {
-  type: "text" | "tool_use";
-  id?: string;
-  name?: string;
-  text?: string;
-  input?: unknown;
-}
-
-interface OllamaToolCall {
-  function: {
-    name: string;
-    arguments: Record<string, unknown> | string;
-  };
-}
-
 interface OllamaMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
   tool_calls?: OllamaToolCall[];
 }
 
+/** Both loops write to state.reply and return true if a limit cut the reply short */
 async function runPremiumAgentLoop(
   systemWithContext: string,
   messages: Anthropic.MessageParam[],
   state: ToolExecutionState
-): Promise<AgentLoopResult> {
+): Promise<boolean> {
   requireClaudeKey();
 
   let currentMessages = [...messages];
   for (let i = 0; i < MAX_ITERATIONS; i++) {
-    const response = await anthropicClient.messages.create({
+    state.reply.startStep();
+    const stream = anthropicClient.messages.stream({
       model: CLAUDE_AGENT_MODEL,
-      max_tokens: 4096,
+      max_tokens: 16000,
       system: systemWithContext,
       tools: AGENT_TOOLS.map((tool) => ({
         name: tool.name,
@@ -511,13 +471,20 @@ async function runPremiumAgentLoop(
       })),
       messages: currentMessages,
     });
+    stream.on("text", (delta) => state.reply.add(delta));
+    // Writing a long note takes a while, so say so as soon as it starts
+    stream.on("streamEvent", (event) => {
+      if (
+        event.type === "content_block_start" &&
+        event.content_block.type === "tool_use"
+      ) {
+        state.reply.activity(describeTool(event.content_block.name));
+      }
+    });
+    const response = await stream.finalMessage();
 
     if (response.stop_reason !== "tool_use") {
-      const text = response.content
-        .filter((b): b is Anthropic.TextBlock => b.type === "text")
-        .map((b) => b.text)
-        .join("");
-      return { text, cutOff: response.stop_reason === "max_tokens" };
+      return response.stop_reason === "max_tokens";
     }
 
     const toolUseBlocks = response.content.filter(
@@ -540,7 +507,7 @@ async function runPremiumAgentLoop(
     ];
   }
 
-  return { text: "", cutOff: true };
+  return true;
 }
 
 function parseOllamaToolInput(input: Record<string, unknown> | string): ToolInput {
@@ -558,7 +525,7 @@ async function runLocalAgentLoop(
   systemWithContext: string,
   messages: Anthropic.MessageParam[],
   state: ToolExecutionState
-): Promise<AgentLoopResult> {
+): Promise<boolean> {
   const currentMessages: OllamaMessage[] = [
     { role: "system", content: systemWithContext },
     ...messages.map((m) => ({
@@ -568,12 +535,11 @@ async function runLocalAgentLoop(
   ];
 
   for (let i = 0; i < MAX_ITERATIONS; i++) {
-    const payload = await postOllamaChat<{
-      message?: { content?: string; tool_calls?: OllamaToolCall[] };
-      done_reason?: string;
-    }>({
+    state.reply.startStep();
+    const toolCalls: OllamaToolCall[] = [];
+    let cutOff = false;
+    const chunks = streamOllamaChat({
       model: OLLAMA_AGENT_MODEL,
-      stream: false,
       messages: currentMessages,
       tools: AGENT_TOOLS.map((tool) => ({
         type: "function",
@@ -585,16 +551,17 @@ async function runLocalAgentLoop(
       })),
     });
 
-    const assistantText = payload.message?.content || "";
-    const toolCalls = payload.message?.tool_calls || [];
-
-    if (toolCalls.length === 0) {
-      return { text: assistantText, cutOff: payload.done_reason === "length" };
+    for await (const chunk of chunks) {
+      if (chunk.message?.content) state.reply.add(chunk.message.content);
+      toolCalls.push(...(chunk.message?.tool_calls ?? []));
+      if (chunk.done_reason === "length") cutOff = true;
     }
+
+    if (toolCalls.length === 0) return cutOff;
 
     currentMessages.push({
       role: "assistant",
-      content: assistantText,
+      content: state.reply.stepText,
       tool_calls: toolCalls,
     });
 
@@ -608,12 +575,12 @@ async function runLocalAgentLoop(
     }
   }
 
-  return { text: "", cutOff: true };
+  return true;
 }
 
 /** Makes sure the student always gets a reply, even if the AI stopped early */
-function finishMessage({ text, cutOff }: AgentLoopResult, didWork: boolean): string {
-  if (text.trim()) {
+function finishMessage(text: string, cutOff: boolean, didWork: boolean): string {
+  if (text) {
     return cutOff ? `${text}\n\n*I ran out of room. Ask me to continue.*` : text;
   }
   if (!didWork) {
@@ -628,7 +595,8 @@ export async function runAgent(
   classroomId: string,
   userMessage: string,
   activeNodeId?: string | null,
-  mode: AgentMode = "local"
+  mode: AgentMode = "local",
+  onEvent: (event: AgentEvent) => void = () => {}
 ): Promise<AgentResponse> {
   const ctx = await buildClassroomContext(classroomId, activeNodeId);
   const contextStr = formatContextForPrompt(ctx);
@@ -666,7 +634,8 @@ export async function runAgent(
     updatedNodes: [],
     createdEdges: [],
   };
-  const state: ToolExecutionState = { mode, classroomId, updates };
+  const reply = new ReplyWriter(onEvent);
+  const state: ToolExecutionState = { mode, classroomId, updates, reply };
   const didWork = () =>
     updates.createdNodes.length > 0 ||
     updates.updatedNodes.length > 0 ||
@@ -676,11 +645,11 @@ export async function runAgent(
   let message: string;
   let partialError: AgentErrorInfo | undefined;
   try {
-    const result =
+    const cutOff =
       mode === "premium"
         ? await runPremiumAgentLoop(systemWithContext, messages, state)
         : await runLocalAgentLoop(systemWithContext, messages, state);
-    message = finishMessage(result, didWork());
+    message = finishMessage(reply.text, cutOff, didWork());
   } catch (error) {
     if (!didWork()) {
       // Don't keep an unanswered message; the student will likely resend it
@@ -690,8 +659,12 @@ export async function runAgent(
     // Keep the finished work and the question so the tutor can carry on
     console.error("Agent stopped partway:", error);
     partialError = toAgentErrorInfo(error);
-    message =
-      "I only got partway through this. What I finished so far has been kept. Ask me to continue.";
+    message = [
+      reply.text,
+      "I only got partway through this. What I finished so far has been kept. Ask me to continue.",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
   }
 
   await prisma.chatMessage.create({

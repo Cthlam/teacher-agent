@@ -1,5 +1,7 @@
 import { prisma } from "./db";
-import type { KnowledgeNode, KnowledgeEdge } from "@/types";
+import { type NodeProgress, trackProgress } from "./progress";
+import { missedQuestions, QUIZ_RESULT } from "./quiz";
+import type { KnowledgeNode, KnowledgeEdge, QuizResult } from "@/types";
 
 export interface ClassroomContext {
   subject: string;
@@ -12,6 +14,9 @@ export interface ClassroomContext {
   activeNode?: KnowledgeNode | null;
   neighborNodes: KnowledgeNode[];
   recentNodes: KnowledgeNode[];
+  progress: Map<string, NodeProgress>;
+  /** Questions the student got wrong in the last quiz on the active node */
+  missedQuestions: string[];
 }
 
 export async function buildClassroomContext(
@@ -23,6 +28,7 @@ export async function buildClassroomContext(
     include: {
       nodes: { orderBy: { updatedAt: "desc" } },
       edges: true,
+      quizzes: QUIZ_RESULT,
     },
   });
 
@@ -65,7 +71,15 @@ export async function buildClassroomContext(
     activeNode,
     neighborNodes,
     recentNodes,
+    progress: trackProgress(allNodes, classroom.quizzes as unknown as QuizResult[]),
+    missedQuestions: activeNode ? await missedQuestions(activeNode.id) : [],
   };
+}
+
+function describeProgress(progress?: NodeProgress): string {
+  if (!progress || progress.score === null) return "";
+  const due = progress.isDue ? ", due for review" : "";
+  return `; student knows it ${Math.round(progress.score * 100)}%${due}`;
 }
 
 export function formatContextForPrompt(ctx: ClassroomContext): string {
@@ -95,6 +109,11 @@ export function formatContextForPrompt(ctx: ClassroomContext): string {
     lines.push(`**Content:**`);
     lines.push(ctx.activeNode.content);
     lines.push("");
+    if (ctx.missedQuestions.length > 0) {
+      lines.push(`**Quiz questions the student got wrong on this node:**`);
+      for (const question of ctx.missedQuestions) lines.push(`- ${question}`);
+      lines.push("");
+    }
 
     if (ctx.neighborNodes.length > 0) {
       lines.push(`### Connected Nodes (${ctx.neighborNodes.length})`);
@@ -117,7 +136,7 @@ export function formatContextForPrompt(ctx: ClassroomContext): string {
           (e) => e.sourceId === node.id || e.targetId === node.id
         ).length;
       lines.push(
-        `- [${node.id}] **${node.title}** (${node.nodeType}, ${edgeCount} connections)`
+        `- [${node.id}] **${node.title}** (${node.nodeType}, ${edgeCount} connections${describeProgress(ctx.progress.get(node.id))})`
       );
     }
   }

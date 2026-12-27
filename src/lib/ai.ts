@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { AgentMode } from "@/types";
 import { AgentError } from "./agent-error";
+import { readJsonLines } from "./json-lines";
 
 export const anthropicClient = new Anthropic({
   apiKey: process.env.ANTHROPIC_API_KEY,
@@ -22,9 +23,9 @@ export function requireClaudeKey() {
   }
 }
 
-export async function postOllamaChat<T>(
+async function requestOllama(
   body: { model: string } & Record<string, unknown>
-): Promise<T> {
+): Promise<Response> {
   let response: Response;
   try {
     response = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
@@ -49,7 +50,38 @@ export async function postOllamaChat<T>(
     );
   }
 
-  return (await response.json()) as T;
+  return response;
+}
+
+export interface OllamaToolCall {
+  function: {
+    name: string;
+    arguments: Record<string, unknown> | string;
+  };
+}
+
+interface OllamaChunk {
+  message?: { content?: string; tool_calls?: OllamaToolCall[] };
+  done_reason?: string;
+  error?: string;
+}
+
+/** Yields the reply piece by piece as the model writes it */
+export async function* streamOllamaChat(
+  body: { model: string } & Record<string, unknown>
+): AsyncGenerator<OllamaChunk> {
+  const response = await requestOllama({ ...body, stream: true });
+  try {
+    for await (const chunk of readJsonLines<OllamaChunk>(response)) {
+      if (chunk.error) throw new Error(chunk.error);
+      yield chunk;
+    }
+  } catch (error) {
+    throw new AgentError(
+      "The local AI stopped in the middle of its reply. Try again, or switch to Premium mode.",
+      error instanceof Error ? error.message : String(error)
+    );
+  }
 }
 
 /** Sends one prompt, without tools, and returns the reply */
@@ -62,7 +94,7 @@ export async function completeText(
     requireClaudeKey();
     const response = await anthropicClient.messages.create({
       model: CLAUDE_QUIZ_MODEL,
-      max_tokens: 2048,
+      max_tokens: 4096,
       messages: [{ role: "user", content: prompt }],
     });
     const text = response.content
@@ -72,15 +104,13 @@ export async function completeText(
     return { text, cutOff: response.stop_reason === "max_tokens" };
   }
 
-  const payload = await postOllamaChat<{
-    message?: { content?: string };
-    done_reason?: string;
-  }>({
+  const response = await requestOllama({
     model: OLLAMA_QUIZ_MODEL,
     stream: false,
     ...(json && { format: "json" }),
     messages: [{ role: "user", content: prompt }],
   });
+  const payload = (await response.json()) as OllamaChunk;
   return {
     text: payload.message?.content || "",
     cutOff: payload.done_reason === "length",

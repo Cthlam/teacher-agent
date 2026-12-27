@@ -4,10 +4,9 @@ import React, {
   useState,
   useRef,
   useEffect,
+  useMemo,
   KeyboardEvent,
 } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import {
   Send,
   Loader2,
@@ -20,8 +19,16 @@ import {
   ChevronUp,
 } from "lucide-react";
 import clsx from "clsx";
+import Markdown from "./Markdown";
 import StorySoFar from "./StorySoFar";
 import type { ChatMessage, AgentResponse, KnowledgeNode } from "@/types";
+
+/** The reply being written right now */
+export interface LiveReply {
+  text: string;
+  /** What the tutor is doing between pieces of text */
+  activity: string | null;
+}
 
 interface ChatPanelProps {
   summary?: string | null;
@@ -29,6 +36,7 @@ interface ChatPanelProps {
   onOpenNode: (nodeId: string) => void;
   messages: ChatMessage[];
   isLoading: boolean;
+  liveReply: LiveReply;
   activeNodeTitle?: string | null;
   lastResponse?: AgentResponse | null;
   /** Resolves to false if the message could not be answered */
@@ -51,6 +59,7 @@ export default function ChatPanel({
   onOpenNode,
   messages,
   isLoading,
+  liveReply,
   activeNodeTitle,
   lastResponse,
   onSend,
@@ -58,17 +67,28 @@ export default function ChatPanel({
 }: ChatPanelProps) {
   const [input, setInput] = useState("");
   const [storyOpen, setStoryOpen] = useState(false);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  /** False once the student scrolls up to read, so new text doesn't pull them down */
+  const followRef = useRef(true);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, isLoading]);
 
   // Bring the conversation back into view when a message is sent
   useEffect(() => {
-    if (isLoading) setStoryOpen(false);
+    if (!isLoading) return;
+    setStoryOpen(false);
+    followRef.current = true;
   }, [isLoading]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el && followRef.current) el.scrollTop = el.scrollHeight;
+  }, [messages, isLoading, liveReply]);
+
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  };
 
   const handleSend = async () => {
     const text = input.trim();
@@ -93,6 +113,51 @@ export default function ChatPanel({
     el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
   };
 
+  // Kept as is while a reply streams in, so long chats stay fast
+  const messageList = useMemo(
+    () =>
+      messages.map((msg) => (
+        <div
+          key={msg.id}
+          className={clsx(
+            "flex gap-2 animate-fade-in",
+            msg.role === "user" ? "flex-row-reverse" : "flex-row"
+          )}
+        >
+          <div
+            className={clsx(
+              "w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5",
+              msg.role === "user"
+                ? "bg-accent-blue/20 text-accent-blue"
+                : "bg-bg-tertiary text-text-secondary"
+            )}
+          >
+            {msg.role === "user" ? <User size={12} /> : <Bot size={12} />}
+          </div>
+
+          <div
+            className={clsx(
+              "max-w-[85%] min-w-0 rounded-xl px-3 py-2 text-xs leading-relaxed",
+              msg.role === "user"
+                ? "bg-accent-blue/15 text-text-primary border border-accent-blue/20"
+                : "bg-bg-secondary text-text-primary border border-border"
+            )}
+          >
+            {msg.role === "assistant" ? (
+              <div className="prose-chat">
+                <Markdown nodes={nodes} onOpenNode={onOpenNode}>
+                  {msg.content}
+                </Markdown>
+              </div>
+            ) : (
+              <p className="whitespace-pre-wrap break-words">{msg.content}</p>
+            )}
+          </div>
+        </div>
+      )),
+    [messages, nodes, onOpenNode]
+  );
+
   return (
     <div className="flex flex-col h-full bg-bg border-t border-border">
       {/* Graph update banner */}
@@ -103,9 +168,18 @@ export default function ChatPanel({
             Added {lastResponse.graphUpdates.createdNodes.length} node
             {lastResponse.graphUpdates.createdNodes.length > 1 ? "s" : ""} to
             mindmap:{" "}
-            {lastResponse.graphUpdates.createdNodes
-              .map((n) => `"${n.title}"`)
-              .join(", ")}
+            {lastResponse.graphUpdates.createdNodes.map((n, i) => (
+              <React.Fragment key={n.id}>
+                {i > 0 && ", "}
+                <button
+                  onClick={() => onOpenNode(n.id)}
+                  className="underline hover:text-text-primary"
+                  title="Open this note"
+                >
+                  {n.title}
+                </button>
+              </React.Fragment>
+            ))}
           </span>
         </div>
       )}
@@ -141,7 +215,11 @@ export default function ChatPanel({
         )}
 
         {/* Messages */}
-        <div className="h-full overflow-y-auto px-3 py-3 space-y-3">
+        <div
+          ref={scrollRef}
+          onScroll={handleScroll}
+          className="h-full overflow-y-auto px-3 py-3 space-y-3"
+        >
           {messages.length === 0 && (
             <div className="text-center py-8">
               <Bot size={32} className="mx-auto mb-3 text-text-muted" />
@@ -154,61 +232,30 @@ export default function ChatPanel({
             </div>
           )}
 
-          {messages.map((msg) => (
-            <div
-              key={msg.id}
-              className={clsx(
-                "flex gap-2 animate-fade-in",
-                msg.role === "user" ? "flex-row-reverse" : "flex-row"
-              )}
-            >
-              <div
-                className={clsx(
-                  "w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5",
-                  msg.role === "user"
-                    ? "bg-accent-blue/20 text-accent-blue"
-                    : "bg-bg-tertiary text-text-secondary"
-                )}
-              >
-                {msg.role === "user" ? <User size={12} /> : <Bot size={12} />}
-              </div>
-
-              <div
-                className={clsx(
-                  "max-w-[85%] rounded-xl px-3 py-2 text-xs leading-relaxed",
-                  msg.role === "user"
-                    ? "bg-accent-blue/15 text-text-primary border border-accent-blue/20"
-                    : "bg-bg-secondary text-text-primary border border-border"
-                )}
-              >
-                {msg.role === "assistant" ? (
-                  <div className="prose-chat">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                      {msg.content}
-                    </ReactMarkdown>
-                  </div>
-                ) : (
-                  <p>{msg.content}</p>
-                )}
-              </div>
-            </div>
-          ))}
+          {messageList}
 
           {isLoading && (
             <div className="flex gap-2 animate-fade-in">
               <div className="w-6 h-6 rounded-full flex items-center justify-center shrink-0 bg-bg-tertiary text-text-secondary">
                 <Bot size={12} />
               </div>
-              <div className="bg-bg-secondary border border-border rounded-xl px-3 py-2 flex items-center gap-2">
-                <Loader2 size={12} className="text-accent-blue animate-spin" />
-                <span className="text-xs text-text-secondary">
-                  Thinking and updating mindmap...
-                </span>
+              <div className="max-w-[85%] min-w-0 bg-bg-secondary border border-border rounded-xl px-3 py-2">
+                {liveReply.text && (
+                  <div className="prose-chat mb-2">
+                    <Markdown nodes={nodes} onOpenNode={onOpenNode}>
+                      {liveReply.text}
+                    </Markdown>
+                  </div>
+                )}
+                <div className="flex items-center gap-2">
+                  <Loader2 size={12} className="text-accent-blue animate-spin" />
+                  <span className="text-xs text-text-secondary">
+                    {liveReply.activity ?? (liveReply.text ? "Writing" : "Thinking")}...
+                  </span>
+                </div>
               </div>
             </div>
           )}
-
-          <div ref={messagesEndRef} />
         </div>
       </div>
 
@@ -231,7 +278,7 @@ export default function ChatPanel({
         {activeNodeTitle && (
           <div className="flex items-center gap-1.5 mb-1.5 text-xs text-text-muted">
             <div className="w-1.5 h-1.5 rounded-full bg-accent-blue" />
-            <span>Focused on: {activeNodeTitle}</span>
+            <span className="truncate">Focused on: {activeNodeTitle}</span>
           </div>
         )}
         <div className="flex items-end gap-2 bg-bg-secondary border border-border rounded-xl px-3 py-2 focus-within:border-accent-blue/50 transition-colors">
@@ -246,13 +293,14 @@ export default function ChatPanel({
             placeholder="Ask your tutor anything..."
             rows={1}
             disabled={isLoading}
-            className="flex-1 bg-transparent text-text-primary text-sm resize-none focus:outline-none placeholder:text-text-muted leading-relaxed"
+            className="flex-1 bg-transparent text-text-primary text-base md:text-sm resize-none focus:outline-none placeholder:text-text-muted leading-relaxed"
             style={{ maxHeight: 120 }}
           />
           <button
             onClick={handleSend}
             disabled={!input.trim() || isLoading}
-            className="p-1.5 rounded-lg bg-accent-blue/20 text-accent-blue hover:bg-accent-blue/30 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
+            title="Send"
+            className="p-2 md:p-1.5 rounded-lg bg-accent-blue/20 text-accent-blue hover:bg-accent-blue/30 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
           >
             {isLoading ? (
               <Loader2 size={14} className="animate-spin" />
@@ -261,7 +309,7 @@ export default function ChatPanel({
             )}
           </button>
         </div>
-        <p className="text-xs text-text-muted mt-1 text-right">
+        <p className="hidden md:block text-xs text-text-muted mt-1 text-right">
           Enter to send · Shift+Enter for new line
         </p>
       </div>
