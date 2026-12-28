@@ -1,24 +1,32 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { X, CheckCircle2, XCircle, Trophy, RotateCcw, ChevronRight } from "lucide-react";
 import clsx from "clsx";
+import Markdown from "./Markdown";
 import type { Quiz, QuizQuestion } from "@/types";
 
 interface QuizModalProps {
   quiz: Quiz;
+  /** Saves the first run. Resolves to false if that failed. */
+  onFinish: (answers: number[]) => Promise<boolean>;
   onClose: () => void;
 }
 
 type AnswerState = "unanswered" | "correct" | "wrong";
+type SaveState = "saving" | "saved" | "failed";
 
-export default function QuizModal({ quiz, onClose }: QuizModalProps) {
+export default function QuizModal({ quiz, onFinish, onClose }: QuizModalProps) {
   const questions: QuizQuestion[] = quiz.questions;
   const [currentIdx, setCurrentIdx] = useState(0);
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [answerState, setAnswerState] = useState<AnswerState>("unanswered");
   const [score, setScore] = useState(0);
   const [finished, setFinished] = useState(false);
+  const [saveState, setSaveState] = useState<SaveState | null>(null);
+  const [isPractice, setIsPractice] = useState(false);
+  // Only the first run counts: after that the student has seen the answers
+  const answers = useRef<number[]>([]);
 
   const current = questions[currentIdx];
 
@@ -29,6 +37,12 @@ export default function QuizModal({ quiz, onClose }: QuizModalProps) {
     const isCorrect = idx === current.correctIndex;
     setAnswerState(isCorrect ? "correct" : "wrong");
     if (isCorrect) setScore((s) => s + 1);
+    if (!isPractice) answers.current[currentIdx] = idx;
+  };
+
+  const save = async () => {
+    setSaveState("saving");
+    setSaveState((await onFinish(answers.current)) ? "saved" : "failed");
   };
 
   const handleNext = () => {
@@ -38,10 +52,12 @@ export default function QuizModal({ quiz, onClose }: QuizModalProps) {
       setAnswerState("unanswered");
     } else {
       setFinished(true);
+      if (!isPractice) void save();
     }
   };
 
   const handleRestart = () => {
+    setIsPractice(true);
     setCurrentIdx(0);
     setSelectedOption(null);
     setAnswerState("unanswered");
@@ -53,19 +69,21 @@ export default function QuizModal({ quiz, onClose }: QuizModalProps) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm animate-fade-in">
-      <div className="bg-bg-secondary border border-border rounded-2xl shadow-2xl w-full max-w-lg mx-4 overflow-hidden animate-slide-up">
+      <div className="bg-bg-secondary border border-border rounded-2xl shadow-2xl w-full max-w-lg mx-4 max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden animate-slide-up">
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-border">
+        <div className="shrink-0 flex items-center justify-between px-5 py-4 border-b border-border">
           <div>
             <h2 className="text-text-primary font-semibold text-sm">{quiz.title}</h2>
             {!finished && (
               <p className="text-text-muted text-xs mt-0.5">
                 Question {currentIdx + 1} of {questions.length}
+                {isPractice && " · Practice"}
               </p>
             )}
           </div>
           <button
             onClick={onClose}
+            title="Close quiz"
             className="p-1.5 rounded-lg hover:bg-bg-tertiary text-text-secondary transition-colors"
           >
             <X size={16} />
@@ -74,7 +92,7 @@ export default function QuizModal({ quiz, onClose }: QuizModalProps) {
 
         {finished ? (
           /* Results screen */
-          <div className="px-5 py-8 text-center">
+          <div className="px-5 py-8 text-center overflow-y-auto">
             <div className="text-6xl mb-4">
               {percentage >= 80 ? "🎉" : percentage >= 60 ? "👍" : "📚"}
             </div>
@@ -116,10 +134,28 @@ export default function QuizModal({ quiz, onClose }: QuizModalProps) {
               />
             </div>
 
+            <p className="text-xs text-text-secondary mb-6" role="status">
+              {isPractice ? (
+                "Practice run. Your first try is the one that counts."
+              ) : saveState === "failed" ? (
+                <>
+                  <span className="text-accent-red">Your result couldn&apos;t be saved.</span>{" "}
+                  <button onClick={save} className="text-accent-blue underline">
+                    Try saving again
+                  </button>
+                </>
+              ) : saveState === "saved" ? (
+                "Saved. The map now shows how well you know this."
+              ) : (
+                "Saving your result..."
+              )}
+            </p>
+
             <div className="flex gap-3 justify-center">
               <button
                 onClick={handleRestart}
-                className="flex items-center gap-2 px-4 py-2 rounded-lg border border-border text-text-secondary hover:text-text-primary hover:border-border-light transition-colors text-sm"
+                disabled={!isPractice && saveState !== "saved"}
+                className="flex items-center gap-2 px-4 py-2 rounded-lg border border-border text-text-secondary hover:text-text-primary hover:border-border-light disabled:opacity-40 transition-colors text-sm"
               >
                 <RotateCcw size={14} />
                 Try again
@@ -135,7 +171,7 @@ export default function QuizModal({ quiz, onClose }: QuizModalProps) {
           </div>
         ) : (
           /* Question screen */
-          <div className="px-5 py-5">
+          <div className="px-5 py-5 overflow-y-auto">
             {/* Progress bar */}
             <div className="w-full bg-bg-tertiary rounded-full h-1 mb-5">
               <div
@@ -144,9 +180,9 @@ export default function QuizModal({ quiz, onClose }: QuizModalProps) {
               />
             </div>
 
-            <p className="text-text-primary text-sm font-medium mb-5 leading-relaxed">
-              {current.question}
-            </p>
+            <div className="prose-node text-text-primary font-medium mb-5">
+              <Markdown>{current.question}</Markdown>
+            </div>
 
             <div className="space-y-2 mb-5">
               {current.options.map((option, idx) => {
@@ -186,7 +222,9 @@ export default function QuizModal({ quiz, onClose }: QuizModalProps) {
                         String.fromCharCode(65 + idx)
                       )}
                     </span>
-                    {option}
+                    <span className="min-w-0 break-words">
+                      <Markdown inline>{option}</Markdown>
+                    </span>
                   </button>
                 );
               })}
@@ -205,7 +243,7 @@ export default function QuizModal({ quiz, onClose }: QuizModalProps) {
                 <span className="font-semibold">
                   {answerState === "correct" ? "Correct! " : "Not quite. "}
                 </span>
-                {current.explanation}
+                <Markdown inline>{current.explanation}</Markdown>
               </div>
             )}
 

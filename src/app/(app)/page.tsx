@@ -13,6 +13,8 @@ interface ClassroomSummary {
   createdAt: string;
   updatedAt: string;
   _count: { nodes: number; messages: number };
+  knownNodes: number;
+  dueNodes: number;
 }
 
 export default function HomePage() {
@@ -87,7 +89,7 @@ export default function HomePage() {
   return (
     <div className="h-full flex flex-col bg-bg overflow-auto">
       {/* Header */}
-      <header className="border-b border-border px-6 py-4 flex items-center justify-between shrink-0">
+      <header className="border-b border-border px-4 md:px-6 py-4 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-3">
           <div className="w-8 h-8 rounded-lg bg-accent-blue/20 flex items-center justify-center">
             <Brain size={18} className="text-accent-blue" />
@@ -107,7 +109,8 @@ export default function HomePage() {
             className="flex items-center gap-2 px-4 py-2 rounded-lg bg-accent-blue/20 border border-accent-blue/30 text-accent-blue hover:bg-accent-blue/30 transition-colors text-sm font-medium"
           >
             <Plus size={15} />
-            New Classroom
+            <span className="sm:hidden">New</span>
+            <span className="hidden sm:inline">New Classroom</span>
           </button>
           <button
             onClick={handleLogout}
@@ -120,7 +123,7 @@ export default function HomePage() {
       </header>
 
       {/* Main content */}
-      <main className="flex-1 px-6 py-8 max-w-4xl mx-auto w-full">
+      <main className="flex-1 px-4 md:px-6 py-6 md:py-8 max-w-4xl mx-auto w-full">
         {isLoading ? (
           <div className="flex items-center justify-center h-48">
             <Loader2 size={24} className="text-text-muted animate-spin" />
@@ -161,7 +164,8 @@ export default function HomePage() {
                     </div>
                     <button
                       onClick={(e) => handleDelete(c.id, e)}
-                      className="opacity-0 group-hover:opacity-100 p-1.5 rounded-lg hover:bg-bg-tertiary text-text-muted hover:text-accent-red transition-all"
+                      title="Delete classroom"
+                      className="[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 p-1.5 rounded-lg hover:bg-bg-tertiary text-text-muted hover:text-accent-red transition-all"
                     >
                       <Trash2 size={13} />
                     </button>
@@ -184,6 +188,24 @@ export default function HomePage() {
                     <span>·</span>
                     <span>{relativeTime(c.updatedAt)}</span>
                   </div>
+                  {c._count.nodes > 0 && (
+                    <div className="mt-3">
+                      <div className="h-1 rounded-full bg-bg-tertiary overflow-hidden">
+                        <div
+                          className="h-full bg-accent-green"
+                          style={{ width: `${(c.knownNodes / c._count.nodes) * 100}%` }}
+                        />
+                      </div>
+                      <p className="mt-1.5 text-xs text-text-secondary">
+                        {c.knownNodes} of {c._count.nodes} known well
+                        {c.dueNodes > 0 && (
+                          <span className="text-accent-orange">
+                            {" "}· {c.dueNodes} to review
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                  )}
                 </div>
               ))}
 
@@ -203,7 +225,7 @@ export default function HomePage() {
       {/* Create modal */}
       {showCreate && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm animate-fade-in">
-          <div className="bg-bg-secondary border border-border rounded-2xl shadow-2xl w-full max-w-md mx-4 animate-slide-up">
+          <div className="bg-bg-secondary border border-border rounded-2xl shadow-2xl w-full max-w-md mx-4 max-h-[calc(100dvh-2rem)] overflow-y-auto animate-slide-up">
             <div className="px-6 py-5 border-b border-border">
               <h2 className="text-text-primary font-semibold">
                 Create a new classroom
@@ -223,7 +245,7 @@ export default function HomePage() {
                   onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
                   placeholder="e.g. Understanding Quantum Mechanics"
                   required
-                  className="w-full bg-bg-tertiary border border-border rounded-lg px-3 py-2.5 text-text-primary text-sm placeholder:text-text-muted focus:outline-none focus:border-accent-blue/50 transition-colors"
+                  className="w-full bg-bg-tertiary border border-border rounded-lg px-3 py-2.5 text-text-primary text-base md:text-sm placeholder:text-text-muted focus:outline-none focus:border-accent-blue/50 transition-colors"
                 />
               </div>
               <div>
@@ -236,7 +258,7 @@ export default function HomePage() {
                   onChange={(e) => setForm((f) => ({ ...f, subject: e.target.value }))}
                   placeholder="e.g. Physics, Machine Learning, History..."
                   required
-                  className="w-full bg-bg-tertiary border border-border rounded-lg px-3 py-2.5 text-text-primary text-sm placeholder:text-text-muted focus:outline-none focus:border-accent-blue/50 transition-colors"
+                  className="w-full bg-bg-tertiary border border-border rounded-lg px-3 py-2.5 text-text-primary text-base md:text-sm placeholder:text-text-muted focus:outline-none focus:border-accent-blue/50 transition-colors"
                 />
               </div>
               <div>
@@ -248,7 +270,7 @@ export default function HomePage() {
                   onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
                   placeholder="What specifically do you want to understand or achieve?"
                   rows={3}
-                  className="w-full bg-bg-tertiary border border-border rounded-lg px-3 py-2.5 text-text-primary text-sm placeholder:text-text-muted focus:outline-none focus:border-accent-blue/50 transition-colors resize-none"
+                  className="w-full bg-bg-tertiary border border-border rounded-lg px-3 py-2.5 text-text-primary text-base md:text-sm placeholder:text-text-muted focus:outline-none focus:border-accent-blue/50 transition-colors resize-none"
                 />
               </div>
               <div className="flex gap-3 pt-1">

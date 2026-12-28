@@ -21,6 +21,13 @@ export function toAgentErrorInfo(error: unknown): AgentErrorInfo {
 }
 
 function describeError(error: unknown): string {
+  // Errors in the middle of a streamed reply arrive without a status code
+  if (
+    error instanceof Anthropic.APIConnectionError &&
+    /overloaded_error|api_error/.test(error.message)
+  ) {
+    return "Claude is having trouble right now. Try again in a few minutes.";
+  }
   // Connection errors are also APIErrors, so check them first
   if (error instanceof Anthropic.APIConnectionError) {
     return "Couldn't reach Claude. Check your internet connection and try again.";
